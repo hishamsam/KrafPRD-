@@ -1,0 +1,151 @@
+/**
+ * Catalog of well-known BYOM (Bring Your Own Model) providers and flagship models.
+ * Supports OpenAI-compatible, native Anthropic Messages, and native Google Gemini APIs.
+ */
+export const PROVIDERS = [
+  {
+    id: "openai",
+    name: "OpenAI (ChatGPT)",
+    protocol: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    requiresKey: true,
+    keyPlaceholder: "sk-...",
+    docsUrl: "https://platform.openai.com/api-keys",
+    models: [
+      { id: "gpt-4.1", label: "GPT-4.1", tier: "flagship" },
+      { id: "gpt-4.1-mini", label: "GPT-4.1 Mini", tier: "fast" },
+      { id: "gpt-4o", label: "GPT-4o", tier: "flagship" },
+      { id: "gpt-4o-mini", label: "GPT-4o Mini", tier: "fast" },
+      { id: "o4-mini", label: "o4-mini (Reasoning)", tier: "reasoning" },
+      { id: "o3-mini", label: "o3-mini (Reasoning)", tier: "reasoning" },
+    ],
+  },
+  {
+    id: "anthropic",
+    name: "Anthropic (Claude)",
+    protocol: "anthropic",
+    baseUrl: "https://api.anthropic.com/v1",
+    requiresKey: true,
+    keyPlaceholder: "sk-ant-...",
+    docsUrl: "https://console.anthropic.com/settings/keys",
+    models: [
+      { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5", tier: "flagship" },
+      { id: "claude-opus-4-1", label: "Claude Opus 4.1", tier: "flagship" },
+      { id: "claude-3-7-sonnet-latest", label: "Claude 3.7 Sonnet", tier: "flagship" },
+      { id: "claude-3-5-haiku-latest", label: "Claude 3.5 Haiku", tier: "fast" },
+    ],
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    protocol: "openai",
+    baseUrl: "https://api.deepseek.com/v1",
+    requiresKey: true,
+    keyPlaceholder: "sk-...",
+    docsUrl: "https://platform.deepseek.com/api_keys",
+    models: [
+      { id: "deepseek-chat", label: "DeepSeek V3 (Chat)", tier: "flagship" },
+      { id: "deepseek-reasoner", label: "DeepSeek R1 (Reasoner)", tier: "reasoning" },
+    ],
+  },
+  {
+    id: "gemini",
+    name: "Google Gemini",
+    protocol: "gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    requiresKey: true,
+    keyPlaceholder: "AIza...",
+    docsUrl: "https://aistudio.google.com/apikey",
+    models: [
+      { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", tier: "flagship" },
+      { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", tier: "fast" },
+      { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash", tier: "fast" },
+    ],
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    protocol: "openai",
+    baseUrl: "https://openrouter.ai/api/v1",
+    requiresKey: true,
+    keyPlaceholder: "sk-or-v1-...",
+    docsUrl: "https://openrouter.ai/keys",
+    models: [
+      { id: "anthropic/claude-sonnet-4.5", label: "Claude Sonnet 4.5 (via OR)", tier: "flagship" },
+      { id: "openai/gpt-4o", label: "GPT-4o (via OR)", tier: "flagship" },
+      { id: "deepseek/deepseek-chat-v3-0324", label: "DeepSeek V3 (via OR)", tier: "fast" },
+      { id: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash (via OR)", tier: "fast" },
+      { id: "meta-llama/llama-3.3-70b-instruct", label: "Llama 3.3 70B (via OR)", tier: "fast" },
+    ],
+  },
+  {
+    id: "groq",
+    name: "Groq",
+    protocol: "openai",
+    baseUrl: "https://api.groq.com/openai/v1",
+    requiresKey: true,
+    keyPlaceholder: "gsk_...",
+    docsUrl: "https://console.groq.com/keys",
+    models: [
+      { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B Versatile", tier: "fast" },
+      { id: "deepseek-r1-distill-llama-70b", label: "DeepSeek R1 Distill 70B", tier: "reasoning" },
+      { id: "qwen-qwq-32b", label: "Qwen QwQ 32B", tier: "reasoning" },
+    ],
+  },
+  {
+    id: "xai",
+    name: "xAI (Grok)",
+    protocol: "openai",
+    baseUrl: "https://api.x.ai/v1",
+    requiresKey: true,
+    keyPlaceholder: "xai-...",
+    docsUrl: "https://console.x.ai/",
+    models: [
+      { id: "grok-3", label: "Grok 3", tier: "flagship" },
+      { id: "grok-3-mini", label: "Grok 3 Mini", tier: "fast" },
+    ],
+  },
+  {
+    id: "mistral",
+    name: "Mistral AI",
+    protocol: "openai",
+    baseUrl: "https://api.mistral.ai/v1",
+    requiresKey: true,
+    keyPlaceholder: "...",
+    docsUrl: "https://console.mistral.ai/api-keys",
+    models: [
+      { id: "mistral-large-latest", label: "Mistral Large", tier: "flagship" },
+      { id: "mistral-small-latest", label: "Mistral Small", tier: "fast" },
+      { id: "codestral-latest", label: "Codestral", tier: "flagship" },
+    ],
+  },
+  {
+    id: "ollama",
+    name: "Ollama (Local)",
+    protocol: "openai",
+    baseUrl: "http://localhost:11434/v1",
+    requiresKey: false,
+    keyPlaceholder: "optional (ollama)",
+    docsUrl: "https://ollama.com/library",
+    models: [
+      { id: "llama3.2", label: "Llama 3.2", tier: "local" },
+      { id: "qwen2.5-coder:14b", label: "Qwen 2.5 Coder 14B", tier: "local" },
+      { id: "deepseek-r1:14b", label: "DeepSeek R1 14B", tier: "local" },
+      { id: "gemma3:12b", label: "Gemma 3 12B", tier: "local" },
+    ],
+  },
+  {
+    id: "custom",
+    name: "Custom OpenAI-Compatible",
+    protocol: "openai",
+    baseUrl: "http://localhost:8000/v1",
+    requiresKey: false,
+    keyPlaceholder: "sk-... (optional)",
+    docsUrl: "",
+    models: [],
+  },
+];
+
+export function getProviderPreset(providerId) {
+  return PROVIDERS.find((p) => p.id === providerId) ?? PROVIDERS[0];
+}

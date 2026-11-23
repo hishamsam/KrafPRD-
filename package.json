@@ -1,0 +1,28 @@
+{
+  "name": "speckraf",
+  "private": false,
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "SpecKraf — Open-source Bring Your Own Model (BYOM) PRD & engineering task studio (Idea -> Stack -> Discovery -> Feature Blueprint -> PRD -> Tasks) in Bahasa Melayu and English.",
+  "type": "module",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c blue,magenta \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "npm --workspace server run dev",
+    "dev:client": "npm --workspace client run dev",
+    "build": "npm --workspace client run build",
+    "start": "npm --workspace server run start",
+    "preview": "npm --workspace client run preview",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

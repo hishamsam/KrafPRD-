@@ -1,0 +1,222 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Figtree", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-background: var(--sk-bg);
+  --color-surface: var(--sk-surface);
+  --color-card: var(--sk-card);
+  --color-foreground: var(--sk-fg);
+  --color-muted-foreground: var(--sk-muted);
+  --color-border: var(--sk-border);
+  --color-accent: var(--sk-accent);
+  --color-accent-foreground: var(--sk-accent-fg);
+  --color-primary: var(--sk-primary);
+  --color-primary-foreground: var(--sk-primary-fg);
+  --color-destructive: var(--sk-destructive);
+  --color-success: var(--sk-success);
+  --color-warning: var(--sk-warning);
+}
+
+:root {
+  color-scheme: light;
+  /* Mineral Alabaster & Cobalt Blueprint palette */
+  --sk-bg: oklch(0.982 0.004 85);
+  --sk-surface: oklch(0.956 0.008 245);
+  --sk-card: oklch(1 0 0);
+  --sk-fg: oklch(0.2 0.02 255);
+  --sk-muted: oklch(0.46 0.02 255);
+  --sk-border: oklch(0.89 0.012 250);
+  --sk-accent: oklch(0.942 0.012 248);
+  --sk-accent-fg: oklch(0.24 0.025 255);
+  --sk-primary: oklch(0.48 0.18 258);
+  --sk-primary-fg: oklch(0.99 0.005 258);
+  --sk-destructive: oklch(0.54 0.21 25);
+  --sk-success: oklch(0.52 0.15 158);
+  --sk-warning: oklch(0.64 0.16 70);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  /* Obsidian Slate Studio palette */
+  --sk-bg: oklch(0.155 0.014 255);
+  --sk-surface: oklch(0.195 0.016 255);
+  --sk-card: oklch(0.215 0.016 255);
+  --sk-fg: oklch(0.94 0.008 250);
+  --sk-muted: oklch(0.7 0.015 250);
+  --sk-border: oklch(0.3 0.018 255);
+  --sk-accent: oklch(0.26 0.02 255);
+  --sk-accent-fg: oklch(0.92 0.01 250);
+  --sk-primary: oklch(0.64 0.17 256);
+  --sk-primary-fg: oklch(0.14 0.02 256);
+  --sk-destructive: oklch(0.66 0.19 25);
+  --sk-success: oklch(0.68 0.15 160);
+  --sk-warning: oklch(0.75 0.15 75);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background-color: var(--sk-bg);
+  color: var(--sk-fg);
+  font-family: var(--font-sans);
+  caret-color: var(--sk-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background-color: color-mix(in oklab, var(--sk-primary) 22%, transparent);
+  color: var(--sk-fg);
+}
+
+a {
+  text-underline-offset: 0.22em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom thin scrollbars harmonized with surface palette */
+.scrollbar-custom {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--sk-border) 90%, transparent) transparent;
+}
+.scrollbar-custom::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scrollbar-custom::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-custom::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--sk-border) 85%, transparent);
+  border-radius: 9999px;
+}
+.scrollbar-custom::-webkit-scrollbar-thumb:hover {
+  background: var(--sk-muted);
+}
+
+/* Read-mode PRD typography (65-72ch measure, crisp hierarchy) */
+.prose-prd {
+  max-width: 72ch;
+  line-height: 1.7;
+  font-size: 0.96875rem;
+  color: var(--sk-fg);
+  text-wrap: pretty;
+}
+.prose-prd h1,
+.prose-prd h2,
+.prose-prd h3,
+.prose-prd h4 {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.28;
+  text-wrap: balance;
+  color: var(--sk-fg);
+}
+.prose-prd h1 {
+  font-size: 1.75rem;
+  margin: 0 0 0.9em;
+}
+.prose-prd h2 {
+  font-size: 1.25rem;
+  margin: 2em 0 0.7em;
+  padding-bottom: 0.4em;
+  border-bottom: 1px solid var(--sk-border);
+}
+.prose-prd h3 {
+  font-size: 1.05rem;
+  margin: 1.4em 0 0.45em;
+}
+.prose-prd p,
+.prose-prd ul,
+.prose-prd ol,
+.prose-prd table {
+  margin: 0.75em 0;
+}
+.prose-prd ul,
+.prose-prd ol {
+  padding-left: 1.45em;
+}
+.prose-prd ul {
+  list-style: disc;
+}
+.prose-prd ol {
+  list-style: decimal;
+}
+.prose-prd li + li {
+  margin-top: 0.25em;
+}
+.prose-prd code {
+  font-family: var(--font-mono);
+  background: var(--sk-accent);
+  color: var(--sk-fg);
+  padding: 0.14em 0.38em;
+  border-radius: 0.35rem;
+  font-size: 0.85em;
+}
+.prose-prd pre {
+  font-family: var(--font-mono);
+  background: oklch(0.18 0.018 255);
+  color: oklch(0.95 0.01 250);
+  padding: 1rem 1.15rem;
+  border-radius: 0.75rem;
+  border: 1px solid oklch(0.28 0.02 255);
+  overflow-x: auto;
+  margin: 1.1em 0;
+  font-size: 0.84rem;
+  line-height: 1.6;
+}
+.prose-prd pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+.prose-prd table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.prose-prd th,
+.prose-prd td {
+  border: 1px solid var(--sk-border);
+  padding: 0.55em 0.75em;
+  text-align: left;
+  vertical-align: top;
+}
+.prose-prd th {
+  background: var(--sk-surface);
+  font-weight: 600;
+}
+.prose-prd blockquote {
+  border-left: 3px solid var(--sk-primary);
+  background: color-mix(in oklab, var(--sk-primary) 5%, transparent);
+  padding: 0.65em 1em;
+  border-radius: 0 0.5rem 0.5rem 0;
+  color: var(--sk-muted);
+  margin: 1em 0;
+}
+.prose-prd hr {
+  border: 0;
+  border-top: 1px solid var(--sk-border);
+  margin: 1.75em 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
