@@ -1,0 +1,528 @@
+use leptos::prelude::*;
+use leptos_router::hooks::use_navigate;
+use wasm_bindgen::JsCast;
+
+use crate::i18n::{fill, strings};
+use crate::icons::Icon;
+use speckraf_markdown::render_markdown;
+use crate::store::use_store;
+use crate::types::*;
+use crate::utils::*;
+
+/* --------------------------------- toast --------------------------------- */
+
+#[component]
+pub fn ToastHost() -> impl IntoView {
+    let store = use_store();
+    view! {
+        <Show when=move || store.toast.get().is_some()>
+            <div class="toast" role="status" aria-live="polite">
+                <Icon name="check"/>
+                <span>{move || store.toast.get().unwrap_or_default()}</span>
+            </div>
+        </Show>
+    }
+}
+
+/* -------------------------------- spinner -------------------------------- */
+
+#[component]
+pub fn Spinner(#[prop(optional, into)] label: Option<String>) -> impl IntoView {
+    view! {
+        <div class="spinner-row">
+            <span class="spinner" aria-hidden="true"></span>
+            {label.map(|label| view! { <span class="muted">{label}</span> })}
+        </div>
+    }
+}
+
+/* -------------------------------- top bar -------------------------------- */
+
+const RAIL: [(usize, &str, &str); 4] = [
+    (2, "Penemuan", "Discovery"),
+    (3, "Teknologi", "Tech Stack"),
+    (4, "Peta Ciri", "Blueprint"),
+    (5, "Studio PRD", "PRD Studio"),
+];
+
+#[component]
+pub fn TopBar(
+    #[prop(optional, into)] plan_id: Option<Signal<Option<String>>>,
+    #[prop(optional, into)] step: Option<Signal<usize>>,
+    #[prop(optional, into)] max_step: Option<Signal<usize>>,
+) -> impl IntoView {
+    let store = use_store();
+    let navigate = use_navigate();
+    let lang = store.lang;
+    let theme = store.theme;
+    let plan_signal = plan_id.unwrap_or_else(|| Signal::derive(|| None));
+    let step_signal = step.unwrap_or_else(|| Signal::derive(|| 0usize));
+    let max_signal = max_step.unwrap_or_else(|| Signal::derive(|| 0usize));
+
+    view! {
+        <header class="topbar">
+            <div class="topbar-inner">
+                <a class="brand" href="/">
+                    <span class="brand-mark"><Icon name="logo"/></span>
+                    <span class="brand-text">
+                        <strong>"SpecKraf"</strong>
+                        <small>{move || strings(lang.get()).brand_tagline}</small>
+                    </span>
+                </a>
+
+                {move || plan_signal.get().map(|rail_plan| {
+                    let navigate = navigate.clone();
+                    let active = step_signal.get();
+                    let max = max_signal.get();
+                    view! {
+                        <nav class="step-rail" aria-label="Workflow stages">
+                            {RAIL.into_iter().map(|(index, ms, en)| {
+                                let navigate = navigate.clone();
+                                let rail_plan = rail_plan.clone();
+                                let class = format!(
+                                    "step-pill{}{}",
+                                    if active == index { " active" } else { "" },
+                                    if active > index { " done" } else { "" },
+                                );
+                                let enabled = index <= max;
+                                view! {
+                                    <button
+                                        class=class
+                                        disabled=!enabled
+                                        on:click=move |_| {
+                                            navigate(
+                                                &format!("/plans/{rail_plan}?step={index}"),
+                                                Default::default(),
+                                            );
+                                        }
+                                    >
+                                        <span class="step-dot">{index - 1}</span>
+                                        <span class="step-label">{lang.get_untracked().pick(ms, en)}</span>
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </nav>
+                    }
+                })}
+
+                <div class="topbar-actions">
+                    <button class="byom-pill" on:click=move |_| store.drawer_open.set(true)>
+                        <span class=move || if store.byom.get().is_configured() { "dot ok" } else { "dot" }></span>
+                        <span class="byom-name">{move || store.active_display_name()}</span>
+                        <Icon name="chevron-down" size=14/>
+                    </button>
+
+                    <button
+                        class="icon-btn"
+                        title=move || strings(lang.get()).nav_saved_plans
+                        on:click=move |_| store.history_open.set(true)
+                    >
+                        <Icon name="history"/>
+                    </button>
+
+                    <div class="lang-switch" role="group" aria-label="Language">
+                        <button
+                            class=move || if lang.get() == Lang::Ms { "active" } else { "" }
+                            on:click=move |_| store.set_lang(Lang::Ms)
+                        >"BM"</button>
+                        <button
+                            class=move || if lang.get() == Lang::En { "active" } else { "" }
+                            on:click=move |_| store.set_lang(Lang::En)
+                        >"EN"</button>
+                    </div>
+
+                    <button
+                        class="icon-btn"
+                        title=move || if theme.get() == Theme::Light {
+                            strings(lang.get()).nav_theme_dark.to_string()
+                        } else {
+                            strings(lang.get()).nav_theme_light.to_string()
+                        }
+                        on:click=move |_| store.toggle_theme()
+                    >
+                        {move || if theme.get() == Theme::Light {
+                            view! { <Icon name="moon"/> }.into_any()
+                        } else {
+                            view! { <Icon name="sun"/> }.into_any()
+                        }}
+                    </button>
+                </div>
+            </div>
+        </header>
+    }
+}
+
+/* -------------------------------- markdown ------------------------------- */
+
+#[component]
+pub fn MarkdownView(#[prop(into)] content: Signal<String>) -> impl IntoView {
+    Effect::new(move |_| {
+        let _ = content.get();
+        render_mermaid();
+    });
+    view! {
+        <div class="markdown" inner_html=move || render_markdown(&content.get())></div>
+    }
+}
+
+/* --------------------------------- modal --------------------------------- */
+
+/// A modal shell that is always mounted and toggled via CSS so its children can
+/// be rendered once (avoiding `FnOnce` children inside reactive closures).
+#[component]
+pub fn ModalShell(
+    #[prop(into)] open: Signal<bool>,
+    #[prop(into)] on_close: Callback<()>,
+    #[prop(into)] title: Signal<String>,
+    children: Children,
+) -> impl IntoView {
+    let body = children();
+    let display = move || if open.get() { "grid" } else { "none" };
+    view! {
+        <div
+            class="modal-backdrop"
+            style=move || format!("display:{}", display())
+            on:click=move |_| on_close.run(())
+        >
+            <div class="modal" role="dialog" aria-modal="true" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
+                <div class="modal-head">
+                    <h2>{move || title.get()}</h2>
+                    <button class="icon-btn" on:click=move |_| on_close.run(()) aria-label="Close">
+                        <Icon name="x"/>
+                    </button>
+                </div>
+                <div class="modal-body">{body}</div>
+            </div>
+        </div>
+    }
+}
+
+/* ------------------------------- BYOM drawer ------------------------------ */
+
+fn apply_preset(config: &mut ByomConfig, preset: &ProviderPreset) {
+    config.provider = preset.id.clone();
+    config.protocol = preset.protocol.clone();
+    config.base_url = preset.base_url.clone();
+    config.requires_key = preset.requires_key;
+    config.model = preset
+        .models
+        .first()
+        .map(|model| model.id.clone())
+        .unwrap_or_default();
+}
+
+#[component]
+pub fn ByomDrawer() -> impl IntoView {
+    let store = use_store();
+    let lang = store.lang;
+
+    let draft = RwSignal::new(store.byom.get_untracked());
+    let testing = RwSignal::new(false);
+    let test_result = RwSignal::new(Option::<Result<String, String>>::None);
+
+    Effect::new(move |_| {
+        if store.drawer_open.get() {
+            draft.set(store.byom.get_untracked());
+            test_result.set(None);
+        }
+    });
+
+    let providers = store.providers;
+    let current_preset = Memo::new(move |_| {
+        let config = draft.get();
+        providers
+            .get()
+            .into_iter()
+            .find(|preset| preset.id == config.provider)
+    });
+
+    let on_provider = move |ev: web_sys::Event| {
+        let id = target_value(&ev);
+        let list = providers.get_untracked();
+        if let Some(preset) = list.iter().find(|preset| preset.id == id) {
+            draft.update(|config| apply_preset(config, preset));
+        }
+    };
+
+    let on_model = move |ev: web_sys::Event| {
+        let value = target_value(&ev);
+        draft.update(|config| config.model = value);
+    };
+    let on_prd_model = move |ev: web_sys::Event| {
+        let value = target_value(&ev);
+        draft.update(|config| config.prd_model = value);
+    };
+    let on_base_url = move |ev: web_sys::Event| {
+        let value = target_value(&ev);
+        draft.update(|config| config.base_url = value);
+    };
+    let on_api_key = move |ev: web_sys::Event| {
+        let value = target_value(&ev);
+        draft.update(|config| config.api_key = value);
+    };
+
+    let test = move |_| {
+        testing.set(true);
+        test_result.set(None);
+        let candidate = draft.get_untracked();
+        leptos::task::spawn_local(async move {
+            match crate::api::test_llm(&candidate).await {
+                Ok(result) => test_result.set(Some(Ok(fill(
+                    &strings(Lang::Ms).byom_test_ok,
+                    &[("ms", &result.latency_ms.to_string())],
+                )))),
+                Err(error) => test_result.set(Some(Err(error))),
+            }
+            testing.set(false);
+        });
+    };
+
+    let save = move |_| {
+        store.save_byom(draft.get_untracked());
+        store.notify(strings(store.lang.get_untracked()).byom_saved);
+        store.drawer_open.set(false);
+    };
+
+    let model_options = move || {
+        let config = draft.get();
+        current_preset
+            .get()
+            .map(|preset| preset.models)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|model| {
+                let selected = config.model == model.id;
+                view! {
+                    <option value=model.id.clone() selected=selected>
+                        {format!("{} · {}", model.label, model.tier)}
+                    </option>
+                }
+            })
+            .collect_view()
+    };
+
+    view! {
+        <ModalShell
+            open=Signal::derive(move || store.drawer_open.get())
+            on_close=Callback::new(move |_| store.drawer_open.set(false))
+            title=Signal::derive(move || strings(lang.get()).byom_title.to_string())
+        >
+            <p class="muted small">{move || strings(lang.get()).byom_subtitle}</p>
+
+            <label class="field">
+                <span>{move || strings(lang.get()).byom_provider}</span>
+                <select on:change=on_provider>
+                    {move || providers.get().into_iter().map(|preset| {
+                        let selected = draft.get().provider == preset.id;
+                        view! {
+                            <option value=preset.id.clone() selected=selected>{preset.name.clone()}</option>
+                        }
+                    }).collect_view()}
+                </select>
+            </label>
+
+            <label class="field">
+                <span>{move || strings(lang.get()).byom_model}</span>
+                <select on:change=on_model>{model_options}</select>
+                <input
+                    class="mono-input"
+                    placeholder=move || strings(lang.get()).byom_custom_model
+                    prop:value=move || draft.get().model
+                    on:input=on_model
+                />
+            </label>
+
+            <label class="field">
+                <span>{move || strings(lang.get()).byom_prd_model}</span>
+                <input
+                    class="mono-input"
+                    placeholder=move || strings(lang.get()).byom_same_as_main
+                    prop:value=move || draft.get().prd_model
+                    on:input=on_prd_model
+                />
+            </label>
+
+            <label class="field">
+                <span>{move || strings(lang.get()).byom_base_url}</span>
+                <input class="mono-input" prop:value=move || draft.get().base_url on:input=on_base_url/>
+            </label>
+
+            <label class="field">
+                <span>
+                    {move || strings(lang.get()).byom_api_key}
+                    <em class="muted">" "{move || strings(lang.get()).byom_optional}</em>
+                </span>
+                <input
+                    class="mono-input"
+                    type="password"
+                    autocomplete="off"
+                    prop:value=move || draft.get().api_key
+                    on:input=on_api_key
+                />
+            </label>
+
+            <div class="inline-row">
+                <a
+                    class="link"
+                    href=move || current_preset.get().map(|preset| preset.docs_url).unwrap_or_default()
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    {move || strings(lang.get()).byom_get_key}
+                </a>
+            </div>
+
+            <p class="privacy-note">{move || strings(lang.get()).byom_privacy}</p>
+
+            {move || test_result.get().map(|result| match result {
+                Ok(message) => view! { <p class="test-ok">{message}</p> }.into_any(),
+                Err(error) => view! {
+                    <p class="test-fail">{format!("{}: {error}", strings(lang.get()).byom_test_fail)}</p>
+                }.into_any(),
+            })}
+
+            <div class="modal-actions">
+                <button class="btn ghost" on:click=test disabled=move || testing.get()>
+                    {move || if testing.get() {
+                        strings(lang.get()).byom_testing.to_string()
+                    } else {
+                        strings(lang.get()).byom_test.to_string()
+                    }}
+                </button>
+                <button class="btn primary" on:click=save>
+                    {move || strings(lang.get()).byom_save}
+                </button>
+            </div>
+        </ModalShell>
+    }
+}
+
+/* ----------------------------- history drawer ---------------------------- */
+
+#[component]
+pub fn HistoryDrawer() -> impl IntoView {
+    let store = use_store();
+    let lang = store.lang;
+    let plans = RwSignal::new(Vec::<PlanSummary>::new());
+    let loading = RwSignal::new(false);
+
+    Effect::new(move |_| {
+        if store.history_open.get() {
+            loading.set(true);
+            leptos::task::spawn_local(async move {
+                if let Ok(list) = crate::api::list_plans().await {
+                    plans.set(list);
+                }
+                loading.set(false);
+            });
+        }
+    });
+
+    // Full page load so the wizard always mounts with a fresh plan id.
+    let open_plan = move |id: String| {
+        store.history_open.set(false);
+        crate::utils::navigate(&format!("/plans/{id}?step=2"));
+    };
+
+    view! {
+        <ModalShell
+            open=Signal::derive(move || store.history_open.get())
+            on_close=Callback::new(move |_| store.history_open.set(false))
+            title=Signal::derive(move || strings(lang.get()).hist_title.to_string())
+        >
+            <p class="muted small">{move || strings(lang.get()).hist_subtitle}</p>
+
+            <Show when=move || loading.get()>
+                <Spinner label=strings(store.lang.get()).common_loading.to_string()/>
+            </Show>
+
+            <Show when=move || !loading.get() && plans.get().is_empty()>
+                <p class="empty-note">{move || strings(store.lang.get()).hist_empty}</p>
+            </Show>
+
+            <ul class="plan-list">
+                {move || plans.get().into_iter().map(|plan| {
+                    let id_open = plan.id.clone();
+                    let id_delete = plan.id.clone();
+                    let title = if plan.title.trim().is_empty() {
+                        plan.idea.clone()
+                    } else {
+                        plan.title.clone()
+                    };
+                    let meta = format!(
+                        "{} · {}",
+                        status_label(lang.get_untracked(), &plan.status),
+                        format_date(&plan.updated_at)
+                    );
+                    view! {
+                        <li class="plan-item">
+                            <button class="plan-open" on:click={
+                                let open_plan = open_plan.clone();
+                                move |_| open_plan(id_open.clone())
+                            }>
+                                <strong>{title}</strong>
+                                <small class="muted">{meta.clone()}</small>
+                            </button>
+                            <button
+                                class="icon-btn danger"
+                                title=move || strings(lang.get()).hist_delete
+                                on:click=move |_| {
+                                    let id = id_delete.clone();
+                                    leptos::task::spawn_local(async move {
+                                        let _ = crate::api::delete_plan(&id).await;
+                                        if let Ok(list) = crate::api::list_plans().await {
+                                            plans.set(list);
+                                        }
+                                    });
+                                }
+                            >
+                                <Icon name="trash"/>
+                            </button>
+                        </li>
+                    }
+                }).collect_view()}
+            </ul>
+        </ModalShell>
+    }
+}
+
+pub fn status_label(lang: Lang, status: &str) -> String {
+    let t = strings(lang);
+    match status {
+        "completed" => t.common_completed.to_string(),
+        "generating" => t.common_generating.to_string(),
+        "ready" => t.common_ready.to_string(),
+        "error" => t.common_error.to_string(),
+        _ => t.common_draft.to_string(),
+    }
+}
+
+/* ------------------------------ misc widgets ----------------------------- */
+
+#[component]
+pub fn SectionHeader(
+    #[prop(into)] title: Signal<String>,
+    #[prop(optional, into)] subtitle: Option<Signal<String>>,
+) -> impl IntoView {
+    view! {
+        <div class="section-head">
+            <h1>{move || title.get()}</h1>
+            {subtitle.map(|subtitle| view! { <p class="muted">{move || subtitle.get()}</p> })}
+        </div>
+    }
+}
+
+pub fn file_input_element(ev: &web_sys::Event) -> Option<web_sys::File> {
+    let input = ev
+        .target()?
+        .dyn_into::<web_sys::HtmlInputElement>()
+        .ok()?;
+    input.files()?.get(0)
+}
+
+/// Reads a `File` as text (used for `.md` / `.txt` attachments).
+pub async fn read_file_as_text(file: web_sys::File) -> Option<String> {
+    let promise = file.text();
+    let value = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
+    value.as_string()
+}

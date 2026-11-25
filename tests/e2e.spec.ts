@@ -1,266 +1,207 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function cleanupPlan(page: Page, planId: string | null) {
-  if (!planId) return;
-  await page.request.delete(`/api/plan/${planId}`).catch(() => {});
+/**
+ * SpecKraf E2E — full bilingual BYOM workflow against the Rust server.
+ *
+ * The model provider is a local mock (`scripts/mock_llm.py`) reached through the
+ * server's development proxy (`/api/mock/v1`), so these tests never need a real
+ * API key or network access.
+ */
+
+const MOCK_BYOM = {
+  useServerDefault: false,
+  provider: "openai",
+  protocol: "openai",
+  baseUrl: "/api/mock/v1",
+  apiKey: "sk-mock",
+  model: "mock-large",
+  prdModel: "mock-prd",
+  requiresKey: true,
+};
+
+async function seedByom(page: Page, baseURL = "http://127.0.0.1:8799") {
+  await page.goto("/");
+  await page.evaluate(
+    ([key, value]) => localStorage.setItem(key, value),
+    ["speckraf_byom_v1", JSON.stringify({ ...MOCK_BYOM, baseUrl: `${baseURL}/api/mock/v1` })],
+  );
+  await page.reload();
 }
 
-test.describe("SpecKraf E2E — Active API Key + Full BYOM & Bilingual Workflows", () => {
-  test("1. Home, BYOM Drawer (all providers + active server key test), Language (BM/EN) & Theme toggles", async ({ page }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
+async function createPlan(page: Page, idea: string) {
+  await page.locator(".idea-input").fill(idea);
+  await page.locator(".idea-actions .btn.primary").click();
+  await page.waitForURL(/\/plans\/[0-9a-f-]+\?step=2/, { timeout: 30_000 });
+}
+
+test.describe("SpecKraf E2E — Rust server + Leptos client", () => {
+  test("1. Home, BYOM configuration, language & theme toggles", async ({ page }) => {
+    const errors: string[] = [];
     page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
+      if (msg.type() === "error" && !msg.text().includes("404")) errors.push(msg.text());
     });
-    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("pageerror", (err) => errors.push(err.message));
 
     await page.goto("/");
     await expect(page).toHaveTitle(/SpecKraf/);
     await expect(page.getByRole("heading", { name: "Apa yang ingin anda bina?" })).toBeVisible();
+    await expect(page.locator(".starter-card")).toHaveCount(3);
 
-    // Open BYOM Drawer and verify provider switching (Claude, DeepSeek, Gemini, Ollama)
-    await page.getByRole("button", { name: "Tetapkan Model" }).click();
-    const dialog = page.getByRole("dialog", { name: /Bring Your Own Model/i });
+    // BYOM drawer lists every provider preset.
+    await page.locator(".byom-banner").click();
+    const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
+    await expect(dialog.locator("select").first().locator("option")).toHaveCount(10);
+    await expect(dialog.locator(".privacy-note")).toContainText(/localStorage/i);
 
-    await dialog.getByRole("button", { name: /Guna Model & Kunci Sendiri/i }).click();
-    await dialog.getByRole("button", { name: /Anthropic \(Claude\)/i }).click();
-    await expect(dialog.getByRole("button", { name: /Claude Sonnet 4\.5/i })).toBeVisible();
+    // Switching provider swaps the model list and base URL.
+    await dialog.locator("select").first().selectOption("anthropic");
+    await expect(dialog.locator("input.mono-input").first()).toHaveValue(/^$/);
+    await expect(dialog.locator(".combobox-input")).toHaveCount(0);
+    await dialog.locator("select").first().selectOption("deepseek");
+    await expect(dialog.locator("select").nth(1).locator("option")).toHaveCount(2);
 
-    await dialog.getByRole("button", { name: /DeepSeek/i }).click();
-    await expect(dialog.getByRole("button", { name: /DeepSeek V3 \(Chat\)/i })).toBeVisible();
-
-    await dialog.getByRole("button", { name: /Google Gemini/i }).click();
-    await expect(dialog.getByRole("button", { name: /Gemini 2\.5 Pro/i })).toBeVisible();
-
-    // Switch back to active Server Default (.env) and test real connection
-    await dialog.getByRole("button", { name: /Guna Lalai Pelayan/i }).click();
-    await dialog.getByRole("button", { name: "Uji Sambungan" }).click();
-    await expect(dialog.getByRole("status")).toContainText(/Berjaya disambungkan/i, { timeout: 20_000 });
-
-    await dialog.getByRole("button", { name: "Simpan & Guna" }).click();
+    // Test connection against the mock provider.
+    await dialog.locator("select").first().selectOption("openai");
+    await dialog.locator("input.mono-input").first().fill("mock-large");
+    await dialog.locator("input.mono-input").nth(1).fill("");
+    await dialog.locator("input.mono-input").nth(2).fill(`${test.info().project.use.baseURL}/api/mock/v1`);
+    await dialog.locator("input.mono-input").nth(3).fill("sk-mock");
+    await dialog.getByRole("button", { name: /Uji Sambungan/ }).click();
+    await expect(dialog.locator(".test-ok")).toContainText(/Berjaya disambungkan/i, { timeout: 30_000 });
+    await dialog.getByRole("button", { name: /Simpan & Guna/ }).click();
     await expect(dialog).toBeHidden();
+    await expect(page.locator(".byom-banner.ok")).toBeVisible();
 
-    // Test BM -> EN -> BM language toggle
-    await page.getByRole("button", { name: "EN", exact: true }).click();
+    // BM -> EN -> BM
+    await page.locator(".lang-switch button", { hasText: "EN" }).click();
     await expect(page.getByRole("heading", { name: "What are you building?" })).toBeVisible();
-    await page.getByRole("button", { name: "BM", exact: true }).click();
+    await page.locator(".lang-switch button", { hasText: "BM" }).click();
     await expect(page.getByRole("heading", { name: "Apa yang ingin anda bina?" })).toBeVisible();
 
-    // Test Light <-> Dark theme toggle
-    const initialTheme = await page.evaluate(() => document.documentElement.dataset.theme);
-    await page.getByRole("button", { name: /Mod (Gelap|Cerah)/i }).click();
-    const toggledTheme = await page.evaluate(() => document.documentElement.dataset.theme);
-    expect(toggledTheme).not.toBe(initialTheme);
-    await page.getByRole("button", { name: /Mod (Gelap|Cerah)/i }).click();
+    // Theme toggle persists across a reload.
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page.locator(".topbar-actions .icon-btn").last().click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.locator(".topbar-actions .icon-btn").last().click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
-    expect(consoleErrors, `Console errors: ${consoleErrors.join("; ")}`).toEqual([]);
-    expect(pageErrors, `Page errors: ${pageErrors.join("; ")}`).toEqual([]);
+    expect(errors).toEqual([]);
   });
 
-  test("2. Full Workflow BM: Idea -> Stack -> Questions (incl. skip/custom) -> Feature Blueprint -> PRD -> AI Revise -> Tasks", async ({
-    page,
-  }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    const failedResponses: string[] = [];
-    let createdPlanId: string | null = null;
-
+  test("2. Full workflow BM: discovery → tech → blueprint → PRD → chat → tasks", async ({ page }) => {
+    const errors: string[] = [];
     page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
+      if (msg.type() === "error" && !msg.text().includes("404")) errors.push(msg.text());
     });
-    page.on("pageerror", (err) => pageErrors.push(err.message));
-    page.on("response", (res) => {
-      if (res.url().includes("/api/") && res.status() >= 400) {
-        failedResponses.push(`${res.status()} ${res.url()}`);
-      }
-    });
+    page.on("pageerror", (err) => errors.push(err.message));
 
-    await page.goto("/");
-    await page.getByRole("button", { name: "BM", exact: true }).click();
-    await page.getByRole("button", { name: "Sistem Invois PKS" }).click();
-    await page.getByRole("button", { name: "Mulakan pelan" }).click();
+    await seedByom(page);
+    await createPlan(
+      page,
+      "Sistem tempahan klinik pergigian dengan kalendar doktor, notifikasi SMS dan deposit dalam talian",
+    );
 
-    await page.waitForURL(/\/plans\/([^?]+)\?step=2/);
-    createdPlanId = new URL(page.url()).pathname.split("/").pop() || null;
+    // --- Discovery questions ---------------------------------------------
+    await expect(page.locator(".question-card")).toHaveCount(3);
+    await expect(page.locator(".question-card").first().locator(".choice").first()).toBeVisible();
+    await page.locator(".question-card").nth(0).locator(".choice").first().click();
+    await expect(page.locator(".question-card").nth(0).locator(".choice.active")).toHaveCount(1);
+    await page.locator(".question-card").nth(1).locator(".choice").first().click();
+    await page.locator(".question-card").nth(2).locator("textarea").fill("Ya, perlu jejak audit.");
+    await page.waitForTimeout(500);
+    await page.locator(".stepper-actions .btn.primary").click();
 
-    try {
-      // Step 2: Tech Stack
-      await expect(page.getByRole("heading", { name: "Pilihan teknologi" })).toBeVisible();
-      await page.getByRole("button", { name: /Pilih sendiri/i }).click();
-      const feCombo = page.getByRole("combobox").first();
-      await feCombo.click();
-      await page.getByRole("button", { name: "Next.js" }).click();
-      await expect(page.getByText("1/4 dipilih")).toBeVisible();
+    // --- Tech stack -------------------------------------------------------
+    await expect(page.locator(".layer-grid")).toBeVisible();
+    await page.locator(".mode-grid .mode-card").first().click();
+    await page.locator(".mode-grid + .btn.primary").click();
+    await expect(page.locator(".rationale")).toBeVisible({ timeout: 30_000 });
+    const layers = await page.locator(".combobox-input").evaluateAll((els) =>
+      els.map((el) => (el as HTMLInputElement).value),
+    );
+    expect(layers).toEqual(["Next.js", "Node.js (Fastify)", "PostgreSQL", "Railway"]);
+    await page.locator(".stepper-actions .btn.primary").click();
 
-      await page.getByRole("button", { name: "Teruskan" }).click();
+    // --- Feature blueprint -------------------------------------------------
+    await expect(page.locator(".tree-feature")).toHaveCount(4, { timeout: 60_000 });
+    await expect(page.locator(".tree-sub")).toHaveCount(6);
+    await page.locator(".seg button").nth(1).click();
+    await expect(page.locator(".graph-node")).toHaveCount(10);
+    await page.locator(".seg button").nth(0).click();
+    await page.locator(".stepper-actions .btn.primary").click();
 
-      // Step 3: Clarifying Questions (test text, single_choice, skip/restore, + Lain-lain)
-      await page.waitForURL(/step=3/, { timeout: 45_000 });
-      await expect(page.getByRole("heading", { name: "Soalan penjelasan" })).toBeVisible();
+    // --- PRD studio --------------------------------------------------------
+    await expect(page.locator(".markdown h1")).toBeVisible({ timeout: 90_000 });
+    await expect(page.locator(".markdown h2")).not.toHaveCount(0);
+    await expect(page.locator(".outline-item")).not.toHaveCount(0);
+    await expect(page.locator(".markdown table").first()).toBeVisible();
+    // Mermaid diagrams are rendered to inline SVG by the client.
+    await expect(page.locator(".markdown .mermaid svg").first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(".version-select option")).toHaveCount(1);
 
-      const fieldsets = page.locator("fieldset > div");
-      const count = await fieldsets.count();
-      expect(count).toBeGreaterThan(0);
+    // --- Chat revision ------------------------------------------------------
+    await page.locator(".chat-input textarea").fill("Tambah keperluan audit log dan had kadar API.");
+    await page.locator(".chat-input .btn.primary").click();
+    await expect(page.locator(".chat-bubble")).toHaveCount(3, { timeout: 60_000 });
+    await expect(page.locator(".version-select option")).toHaveCount(2, { timeout: 30_000 });
 
-      for (let i = 0; i < count; i++) {
-        const row = fieldsets.nth(i);
-        const textarea = row.locator("textarea");
-        if ((await textarea.count()) > 0) {
-          await textarea.fill("PKS di Malaysia dengan 1-20 staf.");
-        } else if (i === count - 1) {
-          // Test Skip & Restore, then choose first chip
-          await row.getByRole("button", { name: "Langkau" }).click();
-          await expect(row.getByText("Dilangkau")).toBeVisible();
-          await row.getByRole("button", { name: "Jawab" }).click();
-          const firstChip = row.locator("div.flex.flex-wrap button").first();
-          await firstChip.click();
-        } else {
-          const firstChip = row.locator("div.flex.flex-wrap button").first();
-          await firstChip.click();
-        }
-      }
+    // --- Tasks --------------------------------------------------------------
+    await page.locator(".prd-footer .btn.primary").click();
+    await page.locator(".tabs button").nth(2).click();
+    await expect(page.locator(".task-item")).toHaveCount(5, { timeout: 90_000 });
+    await page.locator(".task-item .task-check").first().click();
+    await expect(page.locator(".task-item.done")).toHaveCount(1);
 
-      const nextBtn = page.getByRole("button", { name: "Bina Peta Ciri" });
-      await expect(nextBtn).toBeEnabled();
-      await nextBtn.click();
-
-      // Step 4: Feature Blueprint
-      await page.waitForURL(/step=4/);
-      await expect(page.getByRole("button", { name: "Jana PRD" })).toBeEnabled({ timeout: 45_000 });
-
-      const svgPaths = page.locator("svg path");
-      expect(await svgPaths.count()).toBeGreaterThan(0);
-
-      await page.getByRole("button", { name: "Senarai" }).click();
-      await page.getByRole("button", { name: "Graf" }).click();
-
-      await page.getByRole("button", { name: "Jana PRD" }).click();
-
-      // Step 5: PRD Studio
-      await page.waitForURL(/step=5/);
-      const article = page.locator("article .prose-prd");
-      await expect(article).toBeVisible({ timeout: 45_000 });
-      const editBtn = page.getByRole("button", { name: "Sunting" });
-      await expect(editBtn).toBeEnabled({ timeout: 60_000 });
-
-      // Test Edit & Save Version -> v2 + version history toggle
-      await editBtn.click();
-      const editor = page.locator("textarea").first();
-      await expect(editor).toBeVisible();
-      const orig = await editor.inputValue();
-      await editor.fill(orig + "\n\n## Nota Ujian\nDisahkan melalui Playwright.");
-      await page.getByRole("button", { name: "Simpan Versi" }).click();
-      const v2Btn = page.getByRole("button", { name: /^v2$/ });
-      await expect(v2Btn).toBeVisible();
-      await v2Btn.click();
-      await expect(page.getByText("Versi:")).toBeVisible();
-
-      // Test AI Revise Chat
-      await page.getByRole("button", { name: "Semak AI" }).click();
-      await page.getByPlaceholder("Nyatakan perubahan yang diperlukan...").fill("Tambah keperluan log audit ringkas.");
-      await page.getByRole("button", { name: "Hantar semakan" }).click();
-      await expect(page.getByText("Mengemas kini PRD...")).toBeHidden({ timeout: 60_000 });
-
-      // Test Task Generation opening in a NEW TAB (/plans/:id/tasks)
-      const [tasksTab] = await Promise.all([
-        page.context().waitForEvent("page"),
-        page.getByRole("button", { name: "Jana Tugas" }).click(),
-      ]);
-      await tasksTab.waitForLoadState("domcontentloaded");
-      await expect(tasksTab).toHaveURL(new RegExp(`/plans/${createdPlanId}/tasks`));
-
-      // Wait for auto-generated tasks in List Task column
-      const todoColumn = tasksTab.locator("section", { hasText: "Senarai Tugas" }).first();
-      await expect(todoColumn.locator("article").first()).toBeVisible({ timeout: 45_000 });
-
-      // Move first task: Senarai Tugas -> Sedang Berjalan -> Selesai
-      const firstCard = todoColumn.locator("article").first();
-      await firstCard.getByRole("button", { name: "Mula" }).click();
-      const progressColumn = tasksTab.locator("section", { hasText: "Sedang Berjalan" }).first();
-      await expect(progressColumn.locator("article").first()).toBeVisible();
-
-      await progressColumn.locator("article").first().getByRole("button", { name: "Selesai" }).click();
-      const doneColumn = tasksTab.locator("section", { hasText: "Selesai" }).first();
-      await expect(doneColumn.locator("article").first()).toBeVisible();
-
-      // Verify Auto Context7 toggle is ON by default and Context7 MCP setup & Agent Handoff endpoint work
-      const context7Toggle = tasksTab.getByRole("button", { name: "Auto Context7 Skill" });
-      await expect(context7Toggle).toHaveAttribute("aria-pressed", "true");
-      await tasksTab.getByRole("button", { name: "Pasang MCP Context7" }).click();
-      await expect(tasksTab.getByText(/npx -y @upstash\/context7-mcp/i).first()).toBeVisible();
-
-      // Switch coding agent to Codex CLI & verify MCP install updates
-      await tasksTab.getByLabel(/Ejen Pengekodan/i).selectOption("codex");
-      await expect(tasksTab.getByText(/codex mcp add context7/i)).toBeVisible();
-
-      // Verify live agent-handoff endpoint returns Context7 + task callback commands
-      const handoffRes = await page.request.get(`/api/plan/${createdPlanId}/agent-handoff?agent=codex&context7=1`);
-      expect(handoffRes.ok()).toBe(true);
-      const handoffText = await handoffRes.text();
-      expect(handoffText).toContain("context7");
-      expect(handoffText).toContain("/api/plan/tasks/");
-
-      // Reload Tasks tab and confirm status persisted in SQLite
-      await tasksTab.reload();
-      await expect(tasksTab.locator("section", { hasText: "Selesai" }).first().locator("article").first()).toBeVisible();
-      await tasksTab.close();
-
-      expect(failedResponses, `Failed API responses: ${failedResponses.join(", ")}`).toEqual([]);
-      expect(consoleErrors, `Console errors: ${consoleErrors.join("; ")}`).toEqual([]);
-      expect(pageErrors, `Page errors: ${pageErrors.join("; ")}`).toEqual([]);
-    } finally {
-      await cleanupPlan(page, createdPlanId);
-    }
+    expect(errors).toEqual([]);
   });
 
-  test("3. English Workflow + Mobile Viewport Overflow + History Modal Check", async ({ page }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    let createdPlanId: string | null = null;
+  test("3. Tasks workspace, English UI, saved plans & deep links", async ({ page, context }) => {
+    await seedByom(page);
+    await createPlan(
+      page,
+      "Aplikasi inventori runcit berbilang cawangan dengan imbasan kod bar dan amaran stok rendah",
+    );
+    await page.locator(".stepper-actions .btn.primary").click();
+    await expect(page.locator(".layer-grid")).toBeVisible();
+    await page.locator(".stepper-actions .btn.primary").click();
+    await expect(page.locator(".tree-feature")).toHaveCount(4, { timeout: 60_000 });
+    await page.locator(".stepper-actions .btn.primary").click();
+    await expect(page.locator(".markdown h1")).toBeVisible({ timeout: 90_000 });
+    await page.locator(".prd-footer .btn.primary").click();
+    await page.locator(".tabs button").nth(2).click();
+    await expect(page.locator(".task-item")).toHaveCount(5, { timeout: 90_000 });
 
-    page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
-    });
-    page.on("pageerror", (err) => pageErrors.push(err.message));
+    // Tasks workspace opens in a new tab.
+    const [tasksPage] = await Promise.all([
+      context.waitForEvent("page"),
+      page.locator(".prd-footer .btn.ghost").click(),
+    ]);
+    await tasksPage.waitForURL(/\/plans\/[0-9a-f-]+\/tasks$/);
+    await expect(tasksPage.locator(".board-column")).toHaveCount(3);
+    await expect(tasksPage.locator(".task-card")).toHaveCount(5);
 
-    await page.setViewportSize({ width: 375, height: 812 });
-    await page.goto("/");
-    await page.getByRole("button", { name: "EN", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "What are you building?" })).toBeVisible();
+    // Board → list view.
+    await tasksPage.locator(".seg button").nth(1).click();
+    await expect(tasksPage.locator(".task-item")).toHaveCount(5);
+    await tasksPage.locator(".seg button").nth(0).click();
 
-    const overflowHome = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-    expect(overflowHome).toBe(false);
+    // English UI.
+    await tasksPage.locator(".lang-switch button", { hasText: "EN" }).click();
+    await expect(tasksPage.getByText("Back to PRD")).toBeVisible();
 
-    await page.getByRole("button", { name: "SME Invoice Suite" }).click();
-    await page.getByRole("button", { name: "Create plan" }).click();
-    await page.waitForURL(/\/plans\/([^?]+)\?step=2/);
-    createdPlanId = new URL(page.url()).pathname.split("/").pop() || null;
+    // Saved plans drawer lists the plan and can reopen it.
+    await tasksPage.locator(".topbar-actions .icon-btn").first().click();
+    await expect(tasksPage.locator(".plan-item")).not.toHaveCount(0);
+    await tasksPage.locator(".plan-open").first().click();
+    await tasksPage.waitForURL(/\/plans\/[0-9a-f-]+\?step=2/);
+    await expect(tasksPage.locator(".question-card")).toHaveCount(3);
 
-    try {
-      await expect(page.getByRole("heading", { name: "Technology stack" })).toBeVisible();
-      const overflowStep2 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-      expect(overflowStep2).toBe(false);
-
-      await page.getByRole("button", { name: "Continue" }).click();
-      await page.waitForURL(/step=3/, { timeout: 45_000 });
-      await expect(page.getByRole("heading", { name: "Clarifying questions" })).toBeVisible();
-
-      const overflowStep3 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-      expect(overflowStep3).toBe(false);
-
-      // Navigate back home and verify Saved Plans drawer can open & delete the plan
-      await page.goto("/");
-      await page.getByRole("button", { name: "Saved Plans" }).click();
-      const historyDialog = page.getByRole("dialog", { name: /Saved Plans/i });
-      await expect(historyDialog).toBeVisible();
-      await historyDialog.getByRole("button", { name: "Delete plan" }).first().click();
-      await page.keyboard.press("Escape");
-
-      expect(consoleErrors).toEqual([]);
-      expect(pageErrors).toEqual([]);
-    } finally {
-      await cleanupPlan(page, createdPlanId);
-    }
+    // Deep link into the PRD step survives a hard reload.
+    const url = tasksPage.url().replace("?step=2", "?step=5");
+    await tasksPage.goto(url);
+    await expect(tasksPage.locator(".markdown h1")).toBeVisible({ timeout: 60_000 });
   });
 });

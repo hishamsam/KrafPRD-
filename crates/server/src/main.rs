@@ -1,0 +1,81 @@
+mod config;
+mod db;
+mod error;
+mod llm;
+mod model;
+mod prompts;
+mod providers;
+mod routes;
+
+use axum::extract::DefaultBodyLimit;
+use axum::routing::get;
+use axum::{Json, Router};
+use serde_json::json;
+use tower_http::cors::CorsLayer;
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+
+use crate::config::Config;
+use crate::routes::AppState;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "speckraf_server=info,tower_http=warn".into()),
+        )
+        .init();
+
+    let config = Config::from_env();
+    let pool = db::init_pool(&config.data_dir).await?;
+    let state = AppState::new(pool, config.clone());
+
+    let api = Router::new()
+        .route("/health", get(health))
+        .merge(routes::llm::router())
+        .merge(routes::plan::router())
+        // Local development helper: proxy BYOM calls to a model server that does
+        // not send CORS headers (e.g. a local mock). Disabled unless enabled via env.
+        .merge(routes::mock_proxy::router());
+
+    let index = config.static_dir.join("index.html");
+    let static_files = ServeDir::new(&config.static_dir)
+        .not_found_service(ServeFile::new(index));
+
+    let app = Router::new()
+        .nest("/api", api)
+        .fallback_service(static_files)
+        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+        .layer(CorsLayer::permissive())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port)).await?;
+    tracing::info!("SpecKraf server listening on http://localhost:{}", config.port);
+
+    if config.llm.configured {
+        tracing::info!(
+            provider = %config.llm.provider,
+            base_url = %config.llm.base_url,
+            model = %config.llm.model,
+            "fallback LLM configured"
+        );
+    } else {
+        tracing::info!("BYOM mode active — configure your AI provider & model in the UI");
+    }
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({ "ok": true, "brand": "SpecKraf" }))
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("shutting down");
+}

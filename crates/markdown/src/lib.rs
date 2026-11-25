@@ -1,0 +1,534 @@
+//! Minimal, dependency-free Markdown renderer tuned for the PRD output:
+//! GFM tables, fenced code (with Mermaid passthrough), headings with anchors,
+//! nested lists, blockquotes and inline formatting.
+
+pub fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn escape_char(c: char) -> String {
+    match c {
+        '&' => "&amp;".into(),
+        '<' => "&lt;".into(),
+        '>' => "&gt;".into(),
+        '"' => "&quot;".into(),
+        _ => c.to_string(),
+    }
+}
+
+fn slugify(text: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            for lower in c.to_lowercase() {
+                out.push(lower);
+            }
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
+    if needle.is_empty() || chars.len() < needle.len() {
+        return None;
+    }
+    let mut i = from;
+    while i + needle.len() <= chars.len() {
+        if chars[i..i + needle.len()] == *needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn inline(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let c = chars[i];
+
+        if c == '`' {
+            if let Some(end) = find_seq(&chars, i + 1, &['`']) {
+                let code: String = chars[i + 1..end].iter().collect();
+                out.push_str("<code>");
+                out.push_str(&escape_html(&code));
+                out.push_str("</code>");
+                i = end + 1;
+                continue;
+            }
+        }
+
+        if c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            if let Some(end) = find_seq(&chars, i + 2, &['*', '*']) {
+                let inner: String = chars[i + 2..end].iter().collect();
+                out.push_str("<strong>");
+                out.push_str(&inline(&inner));
+                out.push_str("</strong>");
+                i = end + 2;
+                continue;
+            }
+        }
+
+        if c == '~' && i + 1 < chars.len() && chars[i + 1] == '~' {
+            if let Some(end) = find_seq(&chars, i + 2, &['~', '~']) {
+                let inner: String = chars[i + 2..end].iter().collect();
+                out.push_str("<del>");
+                out.push_str(&inline(&inner));
+                out.push_str("</del>");
+                i = end + 2;
+                continue;
+            }
+        }
+
+        if c == '*' {
+            if let Some(end) = find_seq(&chars, i + 1, &['*']) {
+                let inner: String = chars[i + 1..end].iter().collect();
+                if !inner.trim().is_empty() {
+                    out.push_str("<em>");
+                    out.push_str(&inline(&inner));
+                    out.push_str("</em>");
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+
+        if c == '_' {
+            if let Some(end) = find_seq(&chars, i + 1, &['_']) {
+                let inner: String = chars[i + 1..end].iter().collect();
+                if !inner.trim().is_empty() && !inner.contains(' ') {
+                    out.push_str("<em>");
+                    out.push_str(&inline(&inner));
+                    out.push_str("</em>");
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+
+        if c == '[' {
+            if let Some(close) = find_seq(&chars, i + 1, &[']']) {
+                if close + 1 < chars.len() && chars[close + 1] == '(' {
+                    if let Some(paren) = find_seq(&chars, close + 2, &[')']) {
+                        let label: String = chars[i + 1..close].iter().collect();
+                        let href: String = chars[close + 2..paren].iter().collect();
+                        let href = href.split_whitespace().next().unwrap_or("").to_string();
+                        let safe = if href.starts_with("http://")
+                            || href.starts_with("https://")
+                            || href.starts_with('#')
+                        {
+                            href
+                        } else {
+                            "#".to_string()
+                        };
+                        out.push_str(&format!(
+                            "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>",
+                            escape_html(&safe),
+                            inline(&label)
+                        ));
+                        i = paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        out.push_str(&escape_char(c));
+        i += 1;
+    }
+    out
+}
+
+fn is_table_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.contains('-') || !trimmed.contains('|') {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| matches!(c, '|' | '-' | ':' | ' '))
+}
+
+fn split_row(line: &str) -> Vec<String> {
+    let trimmed = line.trim().trim_start_matches('|').trim_end_matches('|');
+    trimmed
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+fn render_table(lines: &[&str]) -> String {
+    let mut out = String::from("<div class=\"md-table\"><table>");
+    let header = split_row(lines.first().copied().unwrap_or(""));
+    out.push_str("<thead><tr>");
+    for cell in &header {
+        out.push_str(&format!("<th>{}</th>", inline(cell)));
+    }
+    out.push_str("</tr></thead><tbody>");
+    for row in lines.iter().skip(2) {
+        if row.trim().is_empty() {
+            continue;
+        }
+        out.push_str("<tr>");
+        for cell in split_row(row) {
+            out.push_str(&format!("<td>{}</td>", inline(&cell)));
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</tbody></table></div>");
+    out
+}
+
+fn render_list(items: &[(usize, bool, String)]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+
+    // A list item is (indent level, ordered?, text). Track the open lists in a
+    // stack so nesting levels open and close exactly once.
+    let mut out = String::new();
+    let mut stack: Vec<(usize, bool)> = Vec::new();
+
+    for (level, ordered, text) in items {
+        let level = *level;
+
+        while stack.last().map(|(depth, _)| *depth > level).unwrap_or(false) {
+            let (_, was_ordered) = stack.pop().expect("non-empty");
+            out.push_str(if was_ordered { "</li></ol>" } else { "</li></ul>" });
+        }
+
+        match stack.last() {
+            Some((depth, was_ordered)) if *depth == level => {
+                if *was_ordered != *ordered {
+                    // Same depth but a different list type: close and reopen.
+                    out.push_str(if *was_ordered { "</li></ol>" } else { "</li></ul>" });
+                    stack.pop();
+                    out.push_str(if *ordered { "<ol>" } else { "<ul>" });
+                    stack.push((level, *ordered));
+                } else {
+                    out.push_str("</li>");
+                }
+            }
+            Some(_) => {
+                // Deeper level: nest a new list inside the previous item.
+                out.push_str(if *ordered { "<ol>" } else { "<ul>" });
+                stack.push((level, *ordered));
+            }
+            None => {
+                out.push_str(if *ordered { "<ol>" } else { "<ul>" });
+                stack.push((level, *ordered));
+            }
+        }
+
+        out.push_str("<li>");
+        out.push_str(&inline(text));
+    }
+
+    while let Some((_, was_ordered)) = stack.pop() {
+        out.push_str(if was_ordered { "</li></ol>" } else { "</li></ul>" });
+    }
+    out
+}
+
+pub fn render_markdown(markdown: &str) -> String {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Fenced code blocks
+        if trimmed.starts_with("```") {
+            let lang = trimmed.trim_start_matches('`').trim().to_ascii_lowercase();
+            let mut body: Vec<&str> = Vec::new();
+            i += 1;
+            while i < lines.len() && !lines[i].trim().starts_with("```") {
+                body.push(lines[i]);
+                i += 1;
+            }
+            i += 1;
+            let code = body.join("\n");
+            if lang == "mermaid" {
+                out.push_str(&format!(
+                    "<pre class=\"mermaid\">{}</pre>",
+                    escape_html(&code)
+                ));
+            } else {
+                let language_class = if lang.is_empty() {
+                    String::new()
+                } else {
+                    format!(" class=\"language-{}\"", escape_html(&lang))
+                };
+                out.push_str(&format!(
+                    "<pre class=\"md-code\"><code{}>{}</code></pre>",
+                    language_class,
+                    escape_html(&code)
+                ));
+            }
+            continue;
+        }
+
+        // Horizontal rule
+        if (trimmed.chars().all(|c| c == '-') && trimmed.len() >= 3)
+            || (trimmed.chars().all(|c| c == '*') && trimmed.len() >= 3)
+            || (trimmed.chars().all(|c| c == '_') && trimmed.len() >= 3)
+        {
+            out.push_str("<hr/>");
+            i += 1;
+            continue;
+        }
+
+        // Headings
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let level = 1 + rest.chars().take_while(|c| *c == '#').count();
+            let text = trimmed.trim_start_matches('#').trim();
+            if !text.is_empty() && level <= 6 {
+                let id = slugify(text);
+                out.push_str(&format!(
+                    "<h{level} id=\"{id}\">{}</h{level}>",
+                    inline(text)
+                ));
+                i += 1;
+                continue;
+            }
+        }
+
+        // Tables
+        if trimmed.contains('|') && i + 1 < lines.len() && is_table_separator(lines[i + 1]) {
+            let mut table_lines: Vec<&str> = vec![line, lines[i + 1]];
+            i += 2;
+            while i < lines.len() && lines[i].contains('|') && !lines[i].trim().is_empty() {
+                table_lines.push(lines[i]);
+                i += 1;
+            }
+            out.push_str(&render_table(&table_lines));
+            continue;
+        }
+
+        // Blockquote
+        if trimmed.starts_with('>') {
+            let mut body: Vec<String> = Vec::new();
+            while i < lines.len() && lines[i].trim_start().starts_with('>') {
+                body.push(
+                    lines[i]
+                        .trim_start()
+                        .trim_start_matches('>')
+                        .trim_start()
+                        .to_string(),
+                );
+                i += 1;
+            }
+            out.push_str(&format!(
+                "<blockquote>{}</blockquote>",
+                inline(&body.join(" "))
+            ));
+            continue;
+        }
+
+        // Lists (with nesting by indentation)
+        if trimmed.starts_with("- ")
+            || trimmed.starts_with("* ")
+            || trimmed.starts_with("+ ")
+            || is_ordered_item(trimmed)
+        {
+            let mut items: Vec<(usize, bool, String)> = Vec::new();
+            while i < lines.len() {
+                let current = lines[i];
+                let current_trimmed = current.trim_start();
+                if current_trimmed.is_empty() {
+                    break;
+                }
+                let indent = current.len() - current_trimmed.len();
+                let level = indent / 2;
+                if current_trimmed.starts_with("- ")
+                    || current_trimmed.starts_with("* ")
+                    || current_trimmed.starts_with("+ ")
+                {
+                    items.push((
+                        level,
+                        false,
+                        current_trimmed[2..].trim().to_string(),
+                    ));
+                } else if is_ordered_item(current_trimmed) {
+                    let text = current_trimmed
+                        .split_once('.')
+                        .map(|(_, rest)| rest.trim().to_string())
+                        .unwrap_or_default();
+                    items.push((level, true, text));
+                } else {
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&render_list(&items));
+            continue;
+        }
+
+        // Paragraph
+        let mut paragraph: Vec<&str> = Vec::new();
+        while i < lines.len() {
+            let current = lines[i];
+            let current_trimmed = current.trim();
+            if current_trimmed.is_empty()
+                || current_trimmed.starts_with('#')
+                || current_trimmed.starts_with("```")
+                || current_trimmed.starts_with('>')
+                || current_trimmed.starts_with("- ")
+                || current_trimmed.starts_with("* ")
+                || is_ordered_item(current_trimmed)
+                || (current_trimmed.contains('|')
+                    && i + 1 < lines.len()
+                    && is_table_separator(lines[i + 1]))
+            {
+                break;
+            }
+            paragraph.push(current_trimmed);
+            i += 1;
+        }
+        if !paragraph.is_empty() {
+            out.push_str(&format!("<p>{}</p>", inline(&paragraph.join(" "))));
+        }
+    }
+
+    out
+}
+
+fn is_ordered_item(line: &str) -> bool {
+    let mut chars = line.chars();
+    let mut digits = 0;
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            digits += 1;
+        } else {
+            return digits > 0 && c == '.' && chars.next().map(|c| c == ' ').unwrap_or(false);
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineItem {
+    pub level: usize,
+    pub text: String,
+    pub id: String,
+}
+
+pub fn extract_outline(markdown: &str) -> Vec<OutlineItem> {
+    let mut items = Vec::new();
+    let mut in_code = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let level = 1 + rest.chars().take_while(|c| *c == '#').count();
+            if level > 3 {
+                continue;
+            }
+            let text = trimmed.trim_start_matches('#').trim().to_string();
+            if text.is_empty() {
+                continue;
+            }
+            items.push(OutlineItem {
+                level,
+                id: slugify(&text),
+                text,
+            });
+        }
+    }
+    items
+}
+
+/// Very small inline-to-plain-text helper used for summaries/previews.
+pub fn strip_markdown(markdown: &str) -> String {
+    markdown
+        .replace("```", "")
+        .replace(['#', '*', '`', '>'], "")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_sibling_bullets_without_stray_tags() {
+        let html = render_markdown("- satu\n- dua\n- tiga\n");
+        assert_eq!(
+            html,
+            "<ul><li>satu</li><li>dua</li><li>tiga</li></ul>"
+        );
+    }
+
+    #[test]
+    fn renders_nested_bullets() {
+        let html = render_markdown("- satu\n  - anak\n- dua\n");
+        assert_eq!(
+            html,
+            "<ul><li>satu<ul><li>anak</li></ul></li><li>dua</li></ul>"
+        );
+    }
+
+    #[test]
+    fn renders_ordered_list() {
+        let html = render_markdown("1. satu\n2. dua\n");
+        assert_eq!(html, "<ol><li>satu</li><li>dua</li></ol>");
+    }
+
+    #[test]
+    fn renders_table_with_header_and_rows() {
+        let html = render_markdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n");
+        assert!(html.contains("<th>A</th>"));
+        assert!(html.contains("<td>1</td>"));
+    }
+
+    #[test]
+    fn keeps_mermaid_fences_for_client_rendering() {
+        let html = render_markdown("```mermaid\nflowchart LR\n  A --> B\n```");
+        assert!(html.contains("class=\"mermaid\""));
+        assert!(html.contains("flowchart LR"));
+    }
+
+    #[test]
+    fn escapes_raw_html() {
+        let html = render_markdown("<script>alert(1)</script>");
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn extracts_headings_for_outline() {
+        let outline = extract_outline("# Satu\n\n## Dua\n\n```\n## not-a-heading\n```\n");
+        assert_eq!(outline.len(), 2);
+        assert_eq!(outline[1].text, "Dua");
+        assert_eq!(outline[1].level, 2);
+    }
+}

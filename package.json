@@ -1,22 +1,21 @@
 {
   "name": "speckraf",
   "private": false,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "license": "MIT",
-  "description": "SpecKraf — Open-source Bring Your Own Model (BYOM) PRD & engineering task studio (Idea -> Stack -> Discovery -> Feature Blueprint -> PRD -> Tasks) in Bahasa Melayu and English.",
+  "description": "SpecKraf — Open-source Bring Your Own Model (BYOM) PRD & engineering task studio (Idea -> Stack -> Discovery -> Feature Blueprint -> PRD -> Tasks) in Bahasa Melayu and English. Full-stack Rust: Axum + SQLx server, Leptos WASM client.",
   "type": "module",
-  "workspaces": [
-    "server",
-    "client"
-  ],
   "scripts": {
-    "dev": "concurrently -n server,client -c blue,magenta \"npm:dev:server\" \"npm:dev:client\"",
-    "dev:server": "npm --workspace server run dev",
-    "dev:client": "npm --workspace client run dev",
-    "build": "npm --workspace client run build",
-    "start": "npm --workspace server run start",
-    "preview": "npm --workspace client run preview",
-    "test:e2e": "playwright test"
+    "build": "cargo build --release -p speckraf-server && cd crates/app && trunk build --release",
+    "build:server": "cargo build --release -p speckraf-server",
+    "build:client": "cd crates/app && trunk build --release",
+    "dev": "npm run build:client && cargo run --release -p speckraf-server",
+    "dev:server": "cargo run --release -p speckraf-server",
+    "dev:client": "cd crates/app && trunk serve",
+    "start": "cargo run --release -p speckraf-server",
+    "check": "cargo check -p speckraf-server && cargo check -p speckraf-app --target wasm32-unknown-unknown",
+    "test": "cargo test -p speckraf-server --bins && cargo test -p speckraf-markdown",
+    "test:e2e": "npm run build && playwright test"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

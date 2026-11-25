@@ -1,0 +1,408 @@
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+fn default_language() -> String {
+    "ms".to_string()
+}
+
+fn default_type() -> String {
+    "text".to_string()
+}
+
+fn default_plan_type() -> String {
+    "free".to_string()
+}
+
+fn default_status() -> String {
+    "draft".to_string()
+}
+
+/* ------------------------------- primitives ------------------------------ */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TechStack {
+    pub frontend: String,
+    pub backend: String,
+    pub database: String,
+    pub deployment: String,
+}
+
+impl Default for TechStack {
+    fn default() -> Self {
+        Self {
+            frontend: "ai-pilih".into(),
+            backend: "ai-pilih".into(),
+            database: "ai-pilih".into(),
+            deployment: "ai-pilih".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Question {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    #[serde(rename = "type", default = "default_type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+    #[serde(default)]
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionAnswers {
+    #[serde(default)]
+    pub questions: Vec<Question>,
+    #[serde(default)]
+    pub answers: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Feature {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubFeature {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+    pub parent_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Roadmap {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub features: Vec<Feature>,
+    #[serde(default)]
+    pub sub_features: Vec<SubFeature>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentVersion {
+    pub id: String,
+    pub plan_id: String,
+    pub content: String,
+    pub version: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub id: String,
+    pub plan_id: String,
+    pub role: String,
+    pub content: Vec<ChatPart>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatPart {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedFeature {
+    pub id: String,
+    pub plan_id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedTask {
+    pub id: String,
+    pub plan_id: String,
+    pub feature_id: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub id: String,
+    pub plan_id: String,
+    pub file_name: String,
+    pub mime_type: Option<String>,
+    pub size_bytes: i64,
+    pub status: String,
+    pub error: Option<String>,
+    pub committed_at: Option<String>,
+    pub text: Option<String>,
+}
+
+/* ---------------------------------- plan --------------------------------- */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub id: String,
+    pub idea: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+    pub title: Option<String>,
+    pub step: i64,
+    #[serde(default = "default_status")]
+    pub status: String,
+    #[serde(default)]
+    pub tech_stack: TechStack,
+    #[serde(default)]
+    pub extras: Vec<String>,
+    #[serde(default)]
+    pub question_answers: QuestionAnswers,
+    pub experience: Option<String>,
+    pub budget: Option<String>,
+    #[serde(default = "default_plan_type")]
+    pub plan_type: String,
+    #[serde(default)]
+    pub prd_addon_reserved: bool,
+    #[serde(default)]
+    pub paywall_seen: bool,
+    pub roadmap: Option<Roadmap>,
+    pub model_provider: Option<String>,
+    pub model_name: Option<String>,
+    pub workspace_id: Option<String>,
+    pub workspace_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generated_prd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versions: Option<Vec<DocumentVersion>>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanSummary {
+    pub id: String,
+    pub title: String,
+    pub idea: String,
+    pub status: String,
+    pub step: i64,
+    pub language: String,
+    pub model_provider: Option<String>,
+    pub model_name: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanPayload {
+    pub plan: Plan,
+    pub documents: Vec<DocumentVersion>,
+    pub chat_messages: Vec<ChatMessage>,
+    pub features: Vec<GeneratedFeature>,
+    pub tasks: Vec<GeneratedTask>,
+    pub attachments: Vec<Attachment>,
+}
+
+/* ------------------------------- db rows --------------------------------- */
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct PlanRow {
+    pub id: String,
+    pub idea: String,
+    pub language: String,
+    pub title: Option<String>,
+    pub step: i64,
+    pub status: String,
+    pub tech_stack: String,
+    pub extras: String,
+    pub question_answers: String,
+    pub experience: Option<String>,
+    pub budget: Option<String>,
+    pub plan_type: String,
+    pub prd_addon_reserved: bool,
+    pub paywall_seen: bool,
+    pub roadmap: Option<String>,
+    pub model_provider: Option<String>,
+    pub model_name: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn parse_json_or<T: serde::de::DeserializeOwned + Default>(raw: &str) -> T {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+impl PlanRow {
+    pub fn into_plan(self) -> Plan {
+        let language = if self.language == "en" { "en" } else { "ms" };
+        let roadmap: Option<Roadmap> = self
+            .roadmap
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok());
+        Plan {
+            workspace_name: self.title.clone(),
+            workspace_id: None,
+            id: self.id,
+            idea: self.idea,
+            language: language.to_string(),
+            title: self.title,
+            step: self.step,
+            status: self.status,
+            tech_stack: parse_json_or(&self.tech_stack),
+            extras: parse_json_or(&self.extras),
+            question_answers: parse_json_or(&self.question_answers),
+            experience: self.experience,
+            budget: self.budget,
+            plan_type: self.plan_type,
+            prd_addon_reserved: self.prd_addon_reserved,
+            paywall_seen: self.paywall_seen,
+            roadmap,
+            model_provider: self.model_provider,
+            model_name: self.model_name,
+            generated_prd: None,
+            versions: None,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DocumentRow {
+    pub id: String,
+    pub plan_id: String,
+    pub content: String,
+    pub version: i64,
+    pub created_at: String,
+}
+
+impl From<DocumentRow> for DocumentVersion {
+    fn from(row: DocumentRow) -> Self {
+        Self {
+            id: row.id,
+            plan_id: row.plan_id,
+            content: row.content,
+            version: row.version,
+            created_at: row.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ChatRow {
+    pub id: String,
+    pub plan_id: String,
+    pub role: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+impl ChatRow {
+    pub fn into_message(self) -> ChatMessage {
+        ChatMessage {
+            id: self.id,
+            plan_id: self.plan_id,
+            role: self.role,
+            content: parse_json_or(&self.content),
+            created_at: self.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct FeatureRow {
+    pub id: String,
+    pub plan_id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub summary: Option<String>,
+}
+
+impl From<FeatureRow> for GeneratedFeature {
+    fn from(row: FeatureRow) -> Self {
+        Self {
+            id: row.id,
+            plan_id: row.plan_id,
+            parent_id: row.parent_id,
+            name: row.name,
+            summary: row.summary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct TaskRow {
+    pub id: String,
+    pub plan_id: String,
+    pub feature_id: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: String,
+}
+
+impl From<TaskRow> for GeneratedTask {
+    fn from(row: TaskRow) -> Self {
+        Self {
+            id: row.id,
+            plan_id: row.plan_id,
+            feature_id: row.feature_id,
+            title: row.title,
+            description: row.description,
+            status: row.status,
+        }
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AttachmentRow {
+    pub id: String,
+    pub plan_id: String,
+    pub file_name: String,
+    pub mime_type: Option<String>,
+    pub size_bytes: i64,
+    pub text: Option<String>,
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: String,
+}
+
+impl From<AttachmentRow> for Attachment {
+    fn from(row: AttachmentRow) -> Self {
+        Self {
+            id: row.id,
+            plan_id: row.plan_id,
+            file_name: row.file_name,
+            mime_type: row.mime_type,
+            size_bytes: row.size_bytes,
+            status: row.status,
+            error: row.error,
+            committed_at: Some(row.created_at),
+            text: row.text,
+        }
+    }
+}

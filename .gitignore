@@ -9,3 +9,5 @@ server/data/
 *.log
 test-results/
 playwright-report/
+target/
+crates/app/dist/

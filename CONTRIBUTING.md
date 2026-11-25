@@ -1,21 +1,42 @@
 # Contributing to SpecKraf
 
-SpecKraf is an open-source (MIT) Bring Your Own Model (BYOM) product specification & PRD studio supporting **Bahasa Melayu (`ms`)** and **English (`en`)**.
+Thanks for helping improve SpecKraf. The current implementation is full-stack Rust; the original Node/React code lives in `legacy/` for reference only and is not built or maintained.
 
-## Development Setup
-
-Requirements:
-- Node.js `>= 22.5.0` (uses built-in `node:sqlite`)
+## Setup
 
 ```bash
-npm install
-cp server/.env.example server/.env
-npm run dev
+rustup target add wasm32-unknown-unknown
+cargo install trunk          # or download a prebuilt release
+npm install                  # Playwright only
 ```
 
-## Guidelines
+## Daily workflow
 
-1. **Bilingual Parity**: Every UI string added to `client/src/lib/i18n.tsx` must have both `ms` (Bahasa Melayu — not Bahasa Indonesia) and `en` (English) translations.
-2. **BYOM Compatibility**: Any new LLM-backed route should accept `byom` via `llm.resolveLlmConfig(byom)` so OpenAI, Anthropic Claude, DeepSeek, Google Gemini, OpenRouter, Groq, xAI, Mistral, Ollama, and custom endpoints work uniformly.
-3. **Never Persist User Keys**: User-supplied API keys live in browser `localStorage` only and must never be logged or stored in SQLite.
-4. **Verify Before PR**: Run `npm run build` (which runs `tsc --noEmit && vite build`) and ensure zero errors.
+```bash
+npm run check                # type-level check for both crates
+npm test                     # Rust unit tests
+npm run dev                  # Trunk build + Axum server on :8787
+npm run test:e2e             # build + full browser E2E
+```
+
+## Code layout
+
+- `crates/server/src/llm.rs` — BYOM resolution, three upstream protocols, streaming, JSON repair and auto-continue.
+- `crates/server/src/prompts.rs` — bilingual prompt templates.
+- `crates/server/src/db.rs` — all SQLite access (parameterised queries only).
+- `crates/server/src/routes/` — HTTP handlers; static paths are registered before `/plan/{id}` so they are not shadowed.
+- `crates/app/src/pages/` — Leptos pages; async work uses `leptos::task::spawn_local`.
+- `crates/app/src/api.rs` — typed API client plus browser streaming (`ReadableStream`) and `EventSource`.
+- `crates/markdown/` — pure renderer with unit tests; no browser dependencies.
+
+## Conventions
+
+- Keep UI strings bilingual and add them to `crates/app/src/i18n.rs`.
+- Do not disable buttons while a background save is in flight: blurring a text field to click the button would swallow the click.
+- All API errors return `{ "error": "..." }` with an appropriate HTTP status.
+- Use `sqlx::query` with static SQL strings and bind parameters. Dynamic table/column names are not allowed by SQLx 0.9's `SqlSafeStr`; use a `QueryBuilder` when the shape is genuinely dynamic.
+- Do not log or persist BYOM API keys.
+
+## Tests
+
+Before opening a PR, run `npm run check`, `npm test` and `npm run test:e2e`. Add Rust unit tests for parsing/protocol helpers and Playwright tests for user-visible flows.

@@ -1,0 +1,59 @@
+[package]
+name = "speckraf-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SpecKraf web client — Leptos (CSR/WASM) front end."
+
+[[bin]]
+name = "speckraf-app"
+path = "src/main.rs"
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+leptos_router = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+gloo-net = { version = "0.8", features = ["http"] }
+console_error_panic_hook = "0.1"
+speckraf-markdown = { path = "../markdown" }
+web-sys = { version = "0.3", features = [
+  "Window",
+  "Document",
+  "Element",
+  "HtmlElement",
+  "HtmlTextAreaElement",
+  "HtmlInputElement",
+  "HtmlSelectElement",
+  "HtmlAnchorElement",
+  "Storage",
+  "EventSource",
+  "MessageEvent",
+  "Event",
+  "EventTarget",
+  "ReadableStream",
+  "ReadableStreamDefaultReader",
+  "Request",
+  "RequestInit",
+  "Headers",
+  "Response",
+  "Blob",
+  "BlobPropertyBag",
+  "File",
+  "FileList",
+  "Url",
+  "History",
+  "Clipboard",
+  "Navigator",
+  "KeyboardEvent",
+  "MouseEvent",
+  "DomRect",
+  "ScrollToOptions",
+  "Location",
+  "TextDecoder",
+  "Node",
+  "console",
+] }

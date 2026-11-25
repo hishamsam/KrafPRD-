@@ -1,0 +1,30 @@
+[package]
+name = "speckraf-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SpecKraf API server — Axum + SQLx (SQLite) backend for the BYOM PRD studio."
+
+[[bin]]
+name = "speckraf-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["cors", "fs", "trace"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "webpki-roots", "charset"] }
+futures-util = "0.3"
+async-stream = "0.3"
+dotenvy = "0.15"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+base64 = "0.22"
+
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+chrono.workspace = true
