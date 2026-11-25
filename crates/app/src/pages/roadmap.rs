@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use crate::components::*;
 use crate::i18n::{fill, strings};
 use crate::icons::Icon;
-use crate::pages::wizard::{save_and_goto, use_plan, StepperFooter};
+use crate::pages::wizard::{use_plan, StepperFooter};
 use crate::store::use_store;
 use crate::types::*;
 use crate::utils::*;
@@ -92,6 +92,14 @@ pub fn RoadmapStep() -> impl IntoView {
             .unwrap_or_else(|| payload.get_untracked().plan.display_title()),
     );
     let view_mode = RwSignal::new("tree".to_string());
+    let graph_zoom = RwSignal::new(Option::<f64>::None);
+    let graph_fs = RwSignal::new(false);
+    let esc_handle = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && graph_fs.try_get_untracked() == Some(true) {
+            graph_fs.set(false);
+        }
+    });
+    on_cleanup(move || esc_handle.remove());
     let loading = RwSignal::new(false);
     let generating = RwSignal::new(false);
     let saving = RwSignal::new(false);
@@ -101,6 +109,9 @@ pub fn RoadmapStep() -> impl IntoView {
         let plan_id = plan_id.clone();
         let ctx = ctx.clone();
         move |_: ()| {
+            if generating.get_untracked() || !store.ensure_llm_ready() {
+                return;
+            }
             let plan_id = plan_id.clone();
             let byom = store.byom.get_untracked();
             generating.set(true);
@@ -167,10 +178,32 @@ pub fn RoadmapStep() -> impl IntoView {
 
 
     let on_next = {
+        let plan_id = plan_id.clone();
         let ctx = ctx.clone();
         move |_| {
-            save_now.run(());
-            save_and_goto(&ctx, serde_json::json!({}), 5);
+            let plan_id = plan_id.clone();
+            let roadmap = draft_to_roadmap(&draft.get_untracked(), title.get_untracked());
+            saving.set(true);
+            let ctx = ctx.clone();
+            leptos::task::spawn_local(async move {
+                match crate::api::save_roadmap(&plan_id, &roadmap).await {
+                    Ok((roadmap, new_title, _features, tasks)) => {
+                        title.set(new_title.clone());
+                        draft.set(draft_from(&roadmap));
+                        payload.update(|current| {
+                            current.plan.roadmap = Some(roadmap);
+                            current.plan.title = Some(new_title);
+                            current.tasks = tasks;
+                        });
+                        saving.set(false);
+                        ctx.goto.run(5);
+                    }
+                    Err(message) => {
+                        error.set(Some(message));
+                        saving.set(false);
+                    }
+                }
+            });
         }
     };
 
@@ -210,12 +243,64 @@ pub fn RoadmapStep() -> impl IntoView {
             }.into_any();
         }
         if view_mode.get() == "graph" {
+            let zoom_label = move || match graph_zoom.get() {
+                None => strings(lang.get()).diagram_fit.to_string(),
+                Some(z) => format!("{}%", (z * 100.0).round() as i32),
+            };
+            let graph_style = move || match graph_zoom.get() {
+                None => String::new(),
+                Some(z) => format!("zoom: {z:.2};"),
+            };
             return view! {
-                <div class="graph">
-                    <div class="graph-root">
-                        <span class="graph-root-label">{move || title.get()}</span>
+                <div class=move || if graph_fs.get() { "mermaid-frame is-fullscreen" } else { "mermaid-frame" }>
+                    <div class="mermaid-toolbar">
+                        <span class="mermaid-badge">{move || strings(lang.get()).rm_view_graph}</span>
+                        <div class="mermaid-controls">
+                            <button
+                                type="button"
+                                class="mermaid-btn"
+                                title=move || strings(lang.get()).diagram_zoom_out
+                                on:click=move |_| graph_zoom.update(|z| {
+                                    let cur = z.unwrap_or(1.0);
+                                    *z = Some((cur - 0.2).clamp(0.5, 2.5));
+                                })
+                            >"−"</button>
+                            <span class="mermaid-zoom">{zoom_label}</span>
+                            <button
+                                type="button"
+                                class="mermaid-btn"
+                                title=move || strings(lang.get()).diagram_zoom_in
+                                on:click=move |_| graph_zoom.update(|z| {
+                                    let cur = z.unwrap_or(1.0);
+                                    *z = Some((cur + 0.2).clamp(0.5, 2.5));
+                                })
+                            >"+"</button>
+                            <button
+                                type="button"
+                                class=move || if graph_zoom.get().is_none() { "mermaid-btn active" } else { "mermaid-btn" }
+                                on:click=move |_| graph_zoom.set(None)
+                            >{move || strings(lang.get()).diagram_fit}</button>
+                            <button
+                                type="button"
+                                class="mermaid-btn"
+                                on:click=move |_| graph_fs.update(|v| *v = !*v)
+                            >
+                                {move || if graph_fs.get() {
+                                    strings(lang.get()).diagram_exit_fs
+                                } else {
+                                    strings(lang.get()).diagram_fullscreen
+                                }}
+                            </button>
+                        </div>
                     </div>
-                    {graph_view(draft, lang)}
+                    <div class="graph-viewport">
+                        <div class="graph" style=graph_style>
+                            <div class="graph-root">
+                                <span class="graph-root-label">{move || title.get()}</span>
+                            </div>
+                            <div class="graph-columns">{graph_view(draft, lang)}</div>
+                        </div>
+                    </div>
                 </div>
             }.into_any();
         }
@@ -231,15 +316,14 @@ pub fn RoadmapStep() -> impl IntoView {
     };
 
     let on_add_feature = move |_| {
-            draft.update(|features| {
-                features.push(DraftFeature {
-                    id: None,
-                    name: String::new(),
-                    summary: String::new(),
-                    subs: Vec::new(),
-                });
+        draft.update(|features| {
+            features.push(DraftFeature {
+                id: None,
+                name: String::new(),
+                summary: String::new(),
+                subs: Vec::new(),
             });
-            save_now.run(());
+        });
     };
 
     view! {
@@ -248,6 +332,15 @@ pub fn RoadmapStep() -> impl IntoView {
                 title=Signal::derive(header_title)
                 subtitle=Signal::derive(subtitle)
             />
+
+            <label class="field title-field">
+                <span>{move || strings(lang.get()).rm_product_title}</span>
+                <input
+                    class="title-input"
+                    prop:value=move || title.get()
+                    on:input=move |ev| title.set(target_value(&ev))
+                />
+            </label>
 
             <div class="toolbar">
                 <div class="seg">
@@ -446,14 +539,19 @@ fn graph_view(draft: RwSignal<Vec<DraftFeature>>, _lang: Signal<Lang>) -> impl I
                         .into_any()
                     })
                     .collect();
+                let has_subs = !subs.is_empty();
                 view! {
                     <div class="graph-column">
                         <div class="graph-node feature">
                             <span class="node-code">{format!("F{}", index + 1)}</span>
-                            <strong>{feature.name}</strong>
-                            <span class="muted small">{feature.summary}</span>
+                            <div class="graph-node-text">
+                                <strong>{feature.name}</strong>
+                                <span class="muted small">{feature.summary}</span>
+                            </div>
                         </div>
-                        <div class="graph-sub-stack">{subs}</div>
+                        {has_subs.then(|| view! {
+                            <div class="graph-sub-stack">{subs}</div>
+                        })}
                     </div>
                 }
                 .into_any()

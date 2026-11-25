@@ -172,6 +172,15 @@ PRD_CONTINUED = """
 ## 11. Ciri Usulan / Fasa Lanjutan
 
 - **Teleperubatan.** Konsultasi video pada fasa akan datang.
+
+## 12. Soalan Terbuka / TBD
+
+- Nama jenama rasmi klinik.
+- Kadar deposit.
+
+## 13. Glosarium
+
+- **Slot :** tempoh masa temu janji.
 """
 
 
@@ -201,13 +210,13 @@ class Handler(BaseHTTPRequestHandler):
 
         lowered_system = system.lower()
         lowered_user = user.lower()
-        if "5 hingga 6 soalan penemuan" in lowered_system or "discovery questions that directly resolve" in lowered_system:
+        if "soalan penemuan" in lowered_system or "discovery questions" in lowered_system:
             payload = QUESTIONS
         elif "tugasan pelaksanaan" in lowered_system or "implementation tasks" in lowered_system:
             payload = TASKS
         elif "arkitek perisian yang pragmatik" in lowered_system or "pragmatic software architect" in lowered_system:
             payload = TECH
-        elif "susun pelan induk ciri" in lowered_system or "clean, realistic mvp feature blueprint" in lowered_system:
+        elif "pelan induk ciri" in lowered_system or "feature blueprint" in lowered_system:
             payload = ROADMAP
         else:
             payload = None

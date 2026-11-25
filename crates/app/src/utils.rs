@@ -192,26 +192,44 @@ pub fn scroll_to_bottom(id: &str) {
     }
 }
 
-/// Invokes the Mermaid renderer installed by `index.html`, if present.
+/// Invokes the Mermaid renderer installed by `index.html`, debouncing rapid
+/// streaming updates with a single reusable closure so no WASM closures leak.
 pub fn render_mermaid() {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static TIMER: RefCell<Option<i32>> = const { RefCell::new(None) };
+        static CALLBACK: Closure<dyn FnMut()> = Closure::new(|| {
+            TIMER.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            if let Ok(value) = js_sys::Reflect::get(
+                &js_sys::global(),
+                &JsValue::from_str("__speckrafRenderMermaid"),
+            ) {
+                if let Some(func) = value.dyn_ref::<js_sys::Function>() {
+                    let _ = func.call0(&JsValue::NULL);
+                }
+            }
+        });
+    }
+
     let Some(window) = web_sys::window() else {
         return;
     };
-    let callback = Closure::<dyn FnMut()>::new(move || {
-        if let Ok(value) = js_sys::Reflect::get(
-            &js_sys::global(),
-            &JsValue::from_str("__speckrafRenderMermaid"),
-        ) {
-            if let Some(func) = value.dyn_ref::<js_sys::Function>() {
-                let _ = func.call0(&JsValue::NULL);
-            }
+    TIMER.with(|cell| {
+        if let Some(prev) = cell.borrow_mut().take() {
+            window.clear_timeout_with_handle(prev);
         }
+        CALLBACK.with(|cb| {
+            if let Ok(id) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(),
+                120,
+            ) {
+                *cell.borrow_mut() = Some(id);
+            }
+        });
     });
-    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-        callback.as_ref().unchecked_ref(),
-        80,
-    );
-    callback.forget();
 }
 
 pub fn copy_to_clipboard(text: &str) -> bool {

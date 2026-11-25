@@ -55,6 +55,21 @@ impl AppStore {
         strings(self.lang.get_untracked())
     }
 
+    pub fn ensure_llm_ready(&self) -> bool {
+        if self.byom.get_untracked().is_configured()
+            || self
+                .server_default
+                .get_untracked()
+                .map(|s| s.configured)
+                .unwrap_or(false)
+        {
+            return true;
+        }
+        self.drawer_open.set(true);
+        self.notify(strings(self.lang.get_untracked()).home_byom_missing);
+        false
+    }
+
     pub fn notify(&self, message: impl Into<String>) {
         let message = message.into();
         self.toast.set(Some(message.clone()));

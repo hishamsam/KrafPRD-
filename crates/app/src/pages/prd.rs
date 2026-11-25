@@ -27,9 +27,11 @@ pub fn PrdStep() -> impl IntoView {
     let streaming = RwSignal::new(false);
     let editing = RwSignal::new(false);
     let draft = RwSignal::new(String::new());
+    let selected_version = RwSignal::new(0usize);
     let error = RwSignal::new(Option::<String>::None);
     let chat_input = RwSignal::new(String::new());
     let chat_busy = RwSignal::new(false);
+    let chat_open = RwSignal::new(true);
     let generating_tasks = RwSignal::new(false);
     let job = RwSignal::new(Option::<GenerateJob>::None);
 
@@ -42,6 +44,7 @@ pub fn PrdStep() -> impl IntoView {
         if !streaming.get_untracked() && !chat_busy.get_untracked() {
             content.set(fresh.plan.generated_prd.clone().unwrap_or_default());
             versions.set(fresh.plan.versions.clone().unwrap_or_default());
+            selected_version.set(0);
         }
         // A reload triggered by chat revision can resolve *after* SSE-delivered
         // tasks arrive. Never clobber a non-empty local list with an empty one.
@@ -57,25 +60,82 @@ pub fn PrdStep() -> impl IntoView {
         let plan_id = plan_id.clone();
         let ctx = ctx.clone();
         move |_: ()| {
-            if streaming.get_untracked() {
+            if streaming.get_untracked() || !store.ensure_llm_ready() {
                 return;
             }
             let plan_id = plan_id.clone();
             let byom = store.byom.get_untracked();
+            editing.set(false);
             streaming.set(true);
             error.set(None);
             content.set(String::new());
+            selected_version.set(0);
             let ctx = ctx.clone();
             leptos::task::spawn_local(async move {
                 let mut buffer = String::new();
+                let mut last_flush = 0.0_f64;
                 let result = crate::api::generate_prd(&plan_id, &byom, |delta| {
                     buffer.push_str(delta);
-                    content.set(buffer.clone());
+                    let now = js_sys::Date::now();
+                    if now - last_flush >= 60.0 {
+                        last_flush = now;
+                        content.set(buffer.clone());
+                    }
                 })
                 .await;
                 match result {
                     Ok(full) => content.set(full),
-                    Err(message) => error.set(Some(message)),
+                    Err(message) => {
+                        if !buffer.is_empty() {
+                            content.set(buffer);
+                        }
+                        error.set(Some(message));
+                    }
+                }
+                streaming.set(false);
+                ctx.reload();
+            });
+        }
+    });
+
+    let continue_prd = Callback::new({
+        let plan_id = plan_id.clone();
+        let ctx = ctx.clone();
+        move |_: ()| {
+            if streaming.get_untracked() || chat_busy.get_untracked() || !store.ensure_llm_ready() {
+                return;
+            }
+            let existing = content.get_untracked();
+            if existing.trim().is_empty() {
+                return;
+            }
+            let plan_id = plan_id.clone();
+            let byom = store.byom.get_untracked();
+            editing.set(false);
+            streaming.set(true);
+            error.set(None);
+            let ctx = ctx.clone();
+            leptos::task::spawn_local(async move {
+                let mut buffer = existing.clone();
+                let mut last_flush = 0.0_f64;
+                let result = crate::api::continue_prd(&plan_id, &existing, &byom, |delta| {
+                    buffer.push_str(delta);
+                    let now = js_sys::Date::now();
+                    if now - last_flush >= 60.0 {
+                        last_flush = now;
+                        content.set(buffer.clone());
+                    }
+                })
+                .await;
+                match result {
+                    Ok(full) => {
+                        content.set(full);
+                        selected_version.set(0);
+                    }
+                    Err(message) => {
+                        content.set(buffer);
+                        error.set(Some(message));
+                    }
                 }
                 streaming.set(false);
                 ctx.reload();
@@ -93,9 +153,21 @@ pub fn PrdStep() -> impl IntoView {
         }
     });
 
+    let active_stream = StoredValue::new_local(Option::<web_sys::EventSource>::None);
+    on_cleanup(move || {
+        active_stream.update_value(|slot| {
+            if let Some(source) = slot.take() {
+                source.close();
+            }
+        });
+    });
+
     let generate_tasks = Callback::new({
         let plan_id = plan_id.clone();
         move |_: ()| {
+            if generating_tasks.get_untracked() || !store.ensure_llm_ready() {
+                return;
+            }
             let plan_id = plan_id.clone();
             let byom = store.byom.get_untracked();
             generating_tasks.set(true);
@@ -106,20 +178,41 @@ pub fn PrdStep() -> impl IntoView {
                         let tasks_signal = tasks;
                         let job_signal = job;
                         let finished = generating_tasks;
+                        let plan_id_done = plan_id.clone();
                         if let Ok(source) = crate::api::subscribe_generation(
                             &plan_id,
                             move |update| {
-                                if update.status == "done" || update.status == "error" {
+                                let done = update.status == "done" || update.status == "error";
+                                if done {
                                     finished.set(false);
                                     if let Some(message) = update.error.clone() {
                                         error.set(Some(message));
                                     }
+                                    if update.status == "done" {
+                                        let plan_id = plan_id_done.clone();
+                                        leptos::task::spawn_local(async move {
+                                            if let Ok(fresh) = crate::api::list_tasks(&plan_id).await {
+                                                if !fresh.is_empty() {
+                                                    tasks_signal.set(fresh);
+                                                }
+                                            }
+                                        });
+                                    }
+                                    active_stream.update_value(|slot| {
+                                        if let Some(source) = slot.take() {
+                                            source.close();
+                                        }
+                                    });
                                 }
                                 job_signal.set(Some(update));
                             },
                             move |incoming| tasks_signal.set(incoming),
                         ) {
-                            std::mem::forget(source);
+                            active_stream.update_value(|slot| {
+                                if let Some(prev) = slot.replace(source) {
+                                    prev.close();
+                                }
+                            });
                         }
                     }
                     Err(message) => {
@@ -136,11 +229,16 @@ pub fn PrdStep() -> impl IntoView {
         let ctx = ctx.clone();
         move |_: ()| {
             let text = chat_input.get_untracked().trim().to_string();
-            if text.is_empty() || chat_busy.get_untracked() {
+            if text.is_empty() || chat_busy.get_untracked() || streaming.get_untracked() {
+                return;
+            }
+            if !store.ensure_llm_ready() {
                 return;
             }
             let plan_id = plan_id.clone();
             let byom = store.byom.get_untracked();
+            let previous_prd = content.get_untracked();
+            editing.set(false);
             chat_input.set(String::new());
             chat_busy.set(true);
             error.set(None);
@@ -157,24 +255,38 @@ pub fn PrdStep() -> impl IntoView {
                 created_at: String::new(),
             });
             chat_messages.set(history.clone());
+            scroll_to_bottom("prd-chat-scroll");
 
             let ctx = ctx.clone();
             leptos::task::spawn_local(async move {
                 let mut buffer = String::new();
+                let mut last_flush = 0.0_f64;
                 let result =
                     crate::api::send_chat(&plan_id, &history, &byom, |event| match event {
                         crate::api::ChatStreamEvent::Text(delta) => {
                             buffer.push_str(&delta);
-                            content.set(buffer.clone());
+                            let now = js_sys::Date::now();
+                            if now - last_flush >= 60.0 {
+                                last_flush = now;
+                                content.set(buffer.clone());
+                            }
                         }
-                        crate::api::ChatStreamEvent::Finish(prd) => content.set(prd),
+                        crate::api::ChatStreamEvent::Finish(prd) => {
+                            content.set(prd);
+                            selected_version.set(0);
+                        }
                         crate::api::ChatStreamEvent::Error(message) => error.set(Some(message)),
                     })
                     .await;
                 if let Err(message) = result {
+                    content.set(previous_prd);
+                    chat_messages.update(|list| {
+                        list.pop();
+                    });
                     error.set(Some(message));
                 }
                 chat_busy.set(false);
+                scroll_to_bottom("prd-chat-scroll");
                 ctx.reload();
             });
         }
@@ -192,6 +304,7 @@ pub fn PrdStep() -> impl IntoView {
                     Ok(documents) => {
                         content.set(text);
                         versions.set(documents.clone());
+                        selected_version.set(0);
                         editing.set(false);
                         ctx.notify(strings(ctx.lang.get_untracked()).prd_saved);
                         payload.update(|current| {
@@ -232,8 +345,9 @@ pub fn PrdStep() -> impl IntoView {
             .into_iter()
             .enumerate()
             .map(|(index, version)| {
+                let selected = selected_version.get() == index;
                 view! {
-                    <option value=index.to_string()>
+                    <option value=index.to_string() selected=selected>
                         {format!("v{} · {}", version.version, format_date(&version.created_at))}
                     </option>
                 }
@@ -243,7 +357,9 @@ pub fn PrdStep() -> impl IntoView {
 
     let on_version_change = move |ev: web_sys::Event| {
         let index = target_value(&ev).parse::<usize>().unwrap_or(0);
-        if let Some(version) = versions.get().get(index) {
+        if let Some(version) = versions.get_untracked().get(index) {
+            selected_version.set(index);
+            editing.set(false);
             content.set(version.content.clone());
         }
     };
@@ -275,9 +391,15 @@ pub fn PrdStep() -> impl IntoView {
         view! { <MarkdownView content=Signal::derive(move || content.get())/> }.into_any()
     };
 
-    let tasks_pane = move || {
-        let groups = group_tasks(&payload.get(), &tasks.get(), lang.get_untracked());
-        if tasks.get().is_empty() && !generating_tasks.get() {
+    let tasks_pane = {
+        let plan_id = plan_id.clone();
+        move || {
+        let plan_id_board = plan_id.clone();
+        let is_generating = generating_tasks.get();
+        let current_tasks = tasks.get();
+        let current_payload = payload.get();
+        let groups = group_tasks(&current_payload, &current_tasks, lang.get());
+        if current_tasks.is_empty() && !is_generating {
             return view! {
                 <div class="center-pad">
                     <Icon name="tasks" size=28/>
@@ -289,8 +411,47 @@ pub fn PrdStep() -> impl IntoView {
             }
             .into_any();
         }
+        let total = current_tasks.len();
+        let done_total = current_tasks.iter().filter(|t| t.status == "done").count();
+        let in_prog_total = current_tasks.iter().filter(|t| t.status == "in_progress").count();
+        let pct = if total == 0 { 0 } else { (done_total * 100) / total };
         view! {
             <div class="tasks-tab">
+                {is_generating.then(|| view! {
+                    <div class="streaming-banner">
+                        <span class="spinner sm"></span>
+                        <span>{move || {
+                            let base = strings(lang.get()).tasks_generating;
+                            match job.get() {
+                                Some(j) if j.total_features > 0 => format!("{base} ({}/{})", j.done_features, j.total_features),
+                                _ => base.to_string(),
+                            }
+                        }}</span>
+                    </div>
+                })}
+                {(!current_tasks.is_empty()).then(move || view! {
+                    <div class="tasks-tab-head">
+                        <div class="task-progress-strip" style="flex:1 1 260px;margin:0">
+                            <div class="task-progress-meta">
+                                <strong>{move || fill(&strings(lang.get()).prd_tasks_progress, &[("done", &done_total.to_string()), ("total", &total.to_string())])}</strong>
+                                <span class="muted small">
+                                    {move || format!("{} · {} {}", format!("{pct}%"), in_prog_total, strings(lang.get()).tasks_status_progress)}
+                                </span>
+                            </div>
+                            <div class="progress-track">
+                                <div class="progress-fill" style=format!("width:{pct}%")></div>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            class="btn ghost sm"
+                            on:click=move |_| open_in_new_tab(&format!("/plans/{plan_id_board}/tasks"))
+                        >
+                            <Icon name="board" size=14/>
+                            {move || fill(&strings(lang.get()).prd_open_tasks_tab, &[("count", &total.to_string())])}
+                        </button>
+                    </div>
+                })}
                 {job.get().map(|job| {
                     if job.steps.is_empty() {
                         return view! { <span></span> }.into_any();
@@ -310,28 +471,94 @@ pub fn PrdStep() -> impl IntoView {
                     }
                     .into_any()
                 })}
+                {(is_generating && current_tasks.is_empty()).then(|| view! {
+                    <div class="center-pad">
+                        <Spinner label=strings(lang.get()).tasks_generating.to_string()/>
+                    </div>
+                })}
                 {groups.into_iter().map(|(heading, items)| {
+                    let group_count = items.len();
+                    let payload_snapshot = current_payload.clone();
                     view! {
                         <div class="task-group">
-                            <h4>{heading}</h4>
+                            <div class="task-group-head">
+                                <h4>{heading}</h4>
+                                <span class="badge subtle">{group_count}</span>
+                            </div>
                             <ul class="task-list">
                                 {items.into_iter().map(|task| {
                                     let task_for_click = task.clone();
+                                    let task_for_todo = task.clone();
+                                    let task_for_prog = task.clone();
+                                    let task_for_done = task.clone();
+                                    let task_for_prompt = task.clone();
+                                    let feat_name = resolve_task_feature(&payload_snapshot, &task).map(|(_, n)| n);
+                                    let payload_for_prompt = payload_snapshot.clone();
                                     let status = task.status.clone();
                                     let done = status == "done";
                                     let class = if done { "task-item done" } else { "task-item" };
+                                    let (sub_tag, clean_desc) = task
+                                        .description
+                                        .as_deref()
+                                        .map(split_task_scope)
+                                        .unwrap_or((None, String::new()));
                                     view! {
                                         <li class=class>
                                             <button class="task-check" on:click=move |_| {
-                                                toggle_task(tasks, &task_for_click);
+                                                toggle_task(tasks, &task_for_click, error);
                                             }>
                                                 {done.then(|| view! { <Icon name="check" size=12/> })}
                                             </button>
                                             <div class="task-body">
-                                                <strong>{task.title.clone()}</strong>
-                                                {task.description.clone().map(|description| view! {
-                                                    <p class="muted small">{description}</p>
+                                                <div class="task-body-top">
+                                                    <strong>{task.title.clone()}</strong>
+                                                    {sub_tag.map(|sub| view! {
+                                                        <span class="badge subtle">{sub}</span>
+                                                    })}
+                                                </div>
+                                                {(!clean_desc.is_empty()).then(|| view! {
+                                                    <p class="muted small">{clean_desc}</p>
                                                 })}
+                                                <div class="task-item-actions">
+                                                    <button
+                                                        type="button"
+                                                        class=if status == "todo" { "btn ghost xs active" } else { "btn ghost xs" }
+                                                        on:click=move |_| set_task_status_optimistic(tasks, &task_for_todo, "todo", error)
+                                                    >
+                                                        {move || strings(lang.get()).tasks_status_todo}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class=if status == "in_progress" { "btn ghost xs active" } else { "btn ghost xs" }
+                                                        on:click=move |_| set_task_status_optimistic(tasks, &task_for_prog, "in_progress", error)
+                                                    >
+                                                        {move || strings(lang.get()).tasks_status_progress}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class=if status == "done" { "btn ghost xs active" } else { "btn ghost xs" }
+                                                        on:click=move |_| set_task_status_optimistic(tasks, &task_for_done, "done", error)
+                                                    >
+                                                        {move || strings(lang.get()).tasks_status_done}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="btn ghost xs"
+                                                        on:click=move |_| {
+                                                            let prompt = crate::pages::tasks::build_task_prompt(
+                                                                &task_for_prompt,
+                                                                feat_name.as_deref(),
+                                                                &payload_for_prompt,
+                                                                lang.get_untracked(),
+                                                            );
+                                                            copy_to_clipboard(&prompt);
+                                                            store.notify(strings(lang.get_untracked()).common_copied);
+                                                        }
+                                                    >
+                                                        <Icon name="copy" size=12/>
+                                                        {move || strings(lang.get()).tasks_copy_prompt}
+                                                    </button>
+                                                </div>
                                             </div>
                                         </li>
                                     }
@@ -343,15 +570,18 @@ pub fn PrdStep() -> impl IntoView {
             </div>
         }
         .into_any()
+        }
     };
 
     let tree_pane = move || {
-        let Some(roadmap) = payload.get().plan.roadmap else {
+        let current_payload = payload.get();
+        let Some(roadmap) = current_payload.plan.roadmap else {
             return view! {
                 <p class="empty-note">{move || strings(lang.get()).rm_empty}</p>
             }
             .into_any();
         };
+        let current_tasks = tasks.get();
         view! {
             <div class="tree">
                 <div class="tree-root"><span class="tree-root-title">{roadmap.title.clone()}</span></div>
@@ -360,6 +590,12 @@ pub fn PrdStep() -> impl IntoView {
                         .filter(|sub| sub.parent_name == feature.name)
                         .cloned()
                         .collect();
+                    let feature_id = current_payload.features.iter()
+                        .find(|f| f.name == feature.name && f.parent_id.is_none())
+                        .map(|f| f.id.clone());
+                    let task_count = feature_id
+                        .map(|fid| current_tasks.iter().filter(|t| t.feature_id.as_deref() == Some(fid.as_str())).count())
+                        .unwrap_or(0);
                     view! {
                         <div class="tree-feature static">
                             <div class="tree-feature-head">
@@ -368,6 +604,11 @@ pub fn PrdStep() -> impl IntoView {
                                     <strong>{feature.name.clone()}</strong>
                                     <p class="muted small">{feature.summary.clone()}</p>
                                 </div>
+                                {(task_count > 0).then(|| view! {
+                                    <span class="badge subtle">
+                                        {fill(&strings(lang.get()).rm_tasks_badge, &[("count", &task_count.to_string())])}
+                                    </span>
+                                })}
                             </div>
                             <div class="tree-subs">
                                 {children.into_iter().enumerate().map(|(sub_index, sub)| view! {
@@ -401,10 +642,11 @@ pub fn PrdStep() -> impl IntoView {
                 {messages.into_iter().map(|message| {
                     let is_user = message.role == "user";
                     let class = if is_user { "chat-bubble user" } else { "chat-bubble" };
-                    let role = if is_user { "You" } else { "SpecKraf AI" };
                     view! {
                         <div class=class>
-                            <span class="chat-role">{role}</span>
+                            <span class="chat-role">
+                                {move || if is_user { lang.get().pick("Anda", "You") } else { "SpecKraf AI" }}
+                            </span>
                             <p>{message.text()}</p>
                         </div>
                     }
@@ -421,7 +663,7 @@ pub fn PrdStep() -> impl IntoView {
     };
 
     view! {
-        <div class="prd-layout">
+        <div class=move || if chat_open.get() { "prd-layout" } else { "prd-layout chat-closed" }>
             <div class="prd-main">
                 <div class="prd-head">
                     <div class="tabs">
@@ -441,8 +683,12 @@ pub fn PrdStep() -> impl IntoView {
                             class=move || if tab.get() == "tasks" { "active" } else { "" }
                             on:click=move |_| tab.set("tasks".into())
                         >
-                            <Icon name="tasks"/>
-                            {move || fill(&strings(lang.get()).prd_open_tasks_tab, &[("count", &tasks.get().len().to_string())])}
+                            {move || if generating_tasks.get() {
+                                view! { <span class="spinner sm"></span> }.into_any()
+                            } else {
+                                view! { <Icon name="tasks"/> }.into_any()
+                            }}
+                            {move || format!("{} ({})", strings(lang.get()).nav_step_tasks, tasks.get().len())}
                         </button>
                     </div>
 
@@ -452,7 +698,10 @@ pub fn PrdStep() -> impl IntoView {
                             view! {
                                 <div class="version-select">
                                     <span class="muted small">{move || strings(lang.get()).prd_versions}</span>
-                                    <select on:change=on_version_change>{options}</select>
+                                    <select
+                                        prop:value=move || selected_version.get().to_string()
+                                        on:change=on_version_change
+                                    >{options}</select>
                                 </div>
                             }
                         })}
@@ -467,14 +716,18 @@ pub fn PrdStep() -> impl IntoView {
                         }>
                             <Icon name="download"/>{move || strings(lang.get()).prd_download}
                         </button>
-                        <button class="btn ghost sm" on:click=move |_| {
-                            if editing.get_untracked() {
-                                save_version.run(());
-                            } else {
-                                draft.set(content.get_untracked());
-                                editing.set(true);
+                        <button
+                            class="btn ghost sm"
+                            disabled=move || streaming.get() || chat_busy.get()
+                            on:click=move |_| {
+                                if editing.get_untracked() {
+                                    save_version.run(());
+                                } else {
+                                    draft.set(content.get_untracked());
+                                    editing.set(true);
+                                }
                             }
-                        }>
+                        >
                             <Icon name="pencil"/>
                             {move || if editing.get() {
                                 strings(lang.get()).prd_save_version.to_string()
@@ -482,8 +735,24 @@ pub fn PrdStep() -> impl IntoView {
                                 strings(lang.get()).prd_edit.to_string()
                             }}
                         </button>
-                        <button class="btn ghost sm" on:click=move |_| generate_prd.run(()) disabled=move || streaming.get()>
+                        <button
+                            class="btn ghost sm"
+                            on:click=move |_| generate_prd.run(())
+                            disabled=move || streaming.get() || chat_busy.get()
+                        >
                             <Icon name="refresh"/>{move || strings(lang.get()).prd_regenerate}
+                        </button>
+                        <button
+                            class=move || if chat_open.get() { "btn ghost sm active" } else { "btn ghost sm" }
+                            on:click=move |_| chat_open.update(|open| *open = !*open)
+                            aria-expanded=move || if chat_open.get() { "true" } else { "false" }
+                        >
+                            <Icon name="message"/>
+                            {move || if chat_open.get() {
+                                strings(lang.get()).prd_chat_hide
+                            } else {
+                                strings(lang.get()).prd_chat_show
+                            }}
                         </button>
                     </div>
                 </div>
@@ -491,6 +760,45 @@ pub fn PrdStep() -> impl IntoView {
                 {move || error.get().map(|message| view! {
                     <p class="alert error"><Icon name="alert"/>" "{message}</p>
                 })}
+
+                {move || {
+                    fn looks_truncated_prd(raw: &str) -> bool {
+                        let text = raw.trim();
+                        if text.is_empty() {
+                            return false;
+                        }
+                        if text.matches("```").count() % 2 == 1 {
+                            return true;
+                        }
+                        let last_line = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                        if last_line.starts_with('|') && !last_line.ends_with('|') {
+                            return true;
+                        }
+                        if last_line.matches("**").count() % 2 == 1 {
+                            return true;
+                        }
+                        text.contains("## 1.") && !text.contains("## 12.") && !text.contains("## 13.")
+                    }
+                    let show = !streaming.get()
+                        && !chat_busy.get()
+                        && !editing.get()
+                        && looks_truncated_prd(&content.get());
+                    show.then(|| view! {
+                        <div class="truncate-banner">
+                            <div class="truncate-copy">
+                                <Icon name="alert"/>
+                                <span>{move || strings(lang.get()).prd_truncated_banner}</span>
+                            </div>
+                            <button
+                                type="button"
+                                class="btn primary sm"
+                                on:click=move |_| continue_prd.run(())
+                            >
+                                {move || strings(lang.get()).prd_continue}
+                            </button>
+                        </div>
+                    })
+                }}
 
                 {move || if tab.get() == "tasks" {
                     view! { <div class="prd-doc">{tasks_pane()}</div> }.into_any()
@@ -524,8 +832,16 @@ pub fn PrdStep() -> impl IntoView {
                         <Icon name="external"/>
                         {move || fill(&strings(lang.get()).prd_open_tasks_tab, &[("count", &tasks.get().len().to_string())])}
                     </button>
-                    <button class="btn primary" on:click=move |_| generate_tasks.run(()) disabled=move || generating_tasks.get()>
-                        <Icon name="tasks"/>
+                    <button
+                        class="btn primary"
+                        on:click=move |_| generate_tasks.run(())
+                        disabled=move || generating_tasks.get() || streaming.get() || chat_busy.get()
+                    >
+                        {move || if generating_tasks.get() {
+                            view! { <span class="spinner sm"></span> }.into_any()
+                        } else {
+                            view! { <Icon name="tasks"/> }.into_any()
+                        }}
                         {move || if generating_tasks.get() {
                             strings(lang.get()).prd_generating_tasks.to_string()
                         } else {
@@ -535,13 +851,27 @@ pub fn PrdStep() -> impl IntoView {
                 </div>
             </div>
 
-            <aside class="chat-rail">
+            <aside
+                class="chat-rail"
+                style:display=move || if chat_open.get() { "" } else { "none" }
+            >
                 <div class="chat-head">
-                    <h3>{move || strings(lang.get()).prd_chat_title}</h3>
+                    <div class="chat-head-top">
+                        <h3>{move || strings(lang.get()).prd_chat_title}</h3>
+                        <button
+                            type="button"
+                            class="icon-btn sm"
+                            title=move || strings(lang.get()).prd_chat_hide
+                            aria-label=move || strings(lang.get()).prd_chat_hide
+                            on:click=move |_| chat_open.set(false)
+                        >
+                            <Icon name="x" size=14/>
+                        </button>
+                    </div>
                     <p class="muted small">{move || strings(lang.get()).prd_chat_subtitle}</p>
                 </div>
 
-                <div class="chat-scroll">
+                <div class="chat-scroll" id="prd-chat-scroll">
                     {chat_views}
                 </div>
 
@@ -549,30 +879,166 @@ pub fn PrdStep() -> impl IntoView {
                     <textarea
                         rows="3"
                         placeholder=move || strings(lang.get()).prd_chat_placeholder
+                        disabled=move || chat_busy.get() || streaming.get()
                         prop:value=move || chat_input.get()
                         on:input=move |ev| chat_input.set(target_value(&ev))
+                        on:keydown=move |ev: web_sys::KeyboardEvent| {
+                            if ev.key() == "Enter" && !ev.shift_key() {
+                                ev.prevent_default();
+                                send_chat.run(());
+                            }
+                        }
                     ></textarea>
-                    <button class="btn primary" on:click=move |_| send_chat.run(()) disabled=move || chat_busy.get()>
+                    <button
+                        class="btn primary"
+                        on:click=move |_| send_chat.run(())
+                        disabled=move || chat_busy.get() || streaming.get() || chat_input.get().trim().is_empty()
+                    >
                         <Icon name="send"/>
                     </button>
                 </div>
             </aside>
+            {move || (!chat_open.get()).then(|| view! {
+                <button
+                    type="button"
+                    class="chat-fab btn primary sm"
+                    on:click=move |_| chat_open.set(true)
+                >
+                    <Icon name="message" size=15/>
+                    {move || strings(lang.get()).prd_chat_show}
+                </button>
+            })}
         </div>
     }
 }
 
-pub fn toggle_task(tasks: RwSignal<Vec<GeneratedTask>>, task: &GeneratedTask) {
-    let next = if task.status == "done" { "todo" } else { "done" };
+pub fn set_task_status_optimistic(
+    tasks: RwSignal<Vec<GeneratedTask>>,
+    task: &GeneratedTask,
+    next: &'static str,
+    error: RwSignal<Option<String>>,
+) {
+    if task.status == next {
+        return;
+    }
     let id = task.id.clone();
-    leptos::task::spawn_local(async move {
-        if let Ok(updated) = crate::api::update_task_status(&id, next).await {
-            tasks.update(|list| {
-                if let Some(item) = list.iter_mut().find(|entry| entry.id == updated.id) {
-                    *item = updated;
-                }
-            });
+    let prev = task.status.clone();
+    error.set(None);
+    tasks.update(|list| {
+        if let Some(item) = list.iter_mut().find(|entry| entry.id == id) {
+            item.status = next.to_string();
         }
     });
+    leptos::task::spawn_local(async move {
+        match crate::api::update_task_status(&id, next).await {
+            Ok(updated) => {
+                tasks.update(|list| {
+                    if let Some(item) = list.iter_mut().find(|entry| entry.id == updated.id) {
+                        *item = updated;
+                    }
+                });
+            }
+            Err(message) => {
+                tasks.update(|list| {
+                    if let Some(item) = list.iter_mut().find(|entry| entry.id == id) {
+                        item.status = prev;
+                    }
+                });
+                error.set(Some(message));
+            }
+        }
+    });
+}
+
+pub fn toggle_task(
+    tasks: RwSignal<Vec<GeneratedTask>>,
+    task: &GeneratedTask,
+    error: RwSignal<Option<String>>,
+) {
+    let next = if task.status == "done" { "todo" } else { "done" };
+    set_task_status_optimistic(tasks, task, next, error);
+}
+
+pub fn split_task_scope(raw: &str) -> (Option<String>, String) {
+    let trimmed = raw.trim();
+    if let Some(after_open) = trimmed.strip_prefix('[') {
+        if let Some(end) = after_open.find(']') {
+            let sub = after_open[..end].trim();
+            let rest = after_open[end + 1..].trim();
+            let sub_opt = (!sub.is_empty()).then(|| sub.to_string());
+            return (sub_opt, rest.to_string());
+        }
+    }
+    (None, trimmed.to_string())
+}
+
+fn find_feature_code_client(text: &str) -> Option<usize> {
+    for raw in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let rest = raw.strip_prefix('F').or_else(|| raw.strip_prefix('f'));
+        if let Some(digits) = rest {
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                if let Some(idx) = digits.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves a task's top-level `(feature_key, feature_name)`, falling back across
+/// roadmap sub-features and `F<n>` references for tasks saved without `feature_id`.
+pub fn resolve_task_feature(payload: &PlanPayload, task: &GeneratedTask) -> Option<(String, String)> {
+    let top_generated: Vec<&GeneratedFeature> = payload
+        .features
+        .iter()
+        .filter(|f| f.parent_id.is_none())
+        .collect();
+
+    if let Some(fid) = task.feature_id.as_deref() {
+        if let Some(feat) = top_generated.iter().find(|f| f.id == fid) {
+            return Some((feat.id.clone(), feat.name.clone()));
+        }
+    }
+
+    let roadmap = payload.plan.roadmap.as_ref()?;
+    let by_name = |name: &str| -> Option<(String, String)> {
+        let lower = name.trim().to_lowercase();
+        if let Some(gf) = top_generated
+            .iter()
+            .find(|f| f.name.trim().to_lowercase() == lower)
+        {
+            return Some((gf.id.clone(), gf.name.clone()));
+        }
+        roadmap
+            .features
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.name.trim().to_lowercase() == lower)
+            .map(|(i, f)| (format!("__rm_{i}"), f.name.clone()))
+    };
+
+    if let Some(desc) = task.description.as_deref() {
+        let (sub_tag, _) = split_task_scope(desc);
+        if let Some(sub_name) = sub_tag {
+            let sub_lower = sub_name.to_lowercase();
+            if let Some(sub) = roadmap.sub_features.iter().find(|s| {
+                let sn = s.name.trim().to_lowercase();
+                sn == sub_lower || sn.contains(&sub_lower) || sub_lower.contains(&sn)
+            }) {
+                if let Some(found) = by_name(&sub.parent_name) {
+                    return Some(found);
+                }
+            }
+        }
+        if let Some(idx) = find_feature_code_client(desc) {
+            if let Some(rm_feat) = roadmap.features.get(idx) {
+                return by_name(&rm_feat.name).or_else(|| Some((format!("__rm_{idx}"), rm_feat.name.clone())));
+            }
+        }
+    }
+
+    None
 }
 
 pub fn group_tasks(
@@ -586,38 +1052,37 @@ pub fn group_tasks(
         .as_ref()
         .map(|roadmap| roadmap.features.clone())
         .unwrap_or_default();
-    let generated = &payload.features;
 
-    let mut grouped: Vec<(String, Vec<GeneratedTask>)> = Vec::new();
-    for feature in &features {
-        let feature_id = generated
-            .iter()
-            .find(|item| item.name == feature.name && item.parent_id.is_none())
-            .map(|item| item.id.clone());
-        let items: Vec<GeneratedTask> = tasks
-            .iter()
-            .filter(|task| {
-                feature_id
-                    .as_ref()
-                    .map(|id| task.feature_id.as_ref() == Some(id))
-                    .unwrap_or(false)
-            })
-            .cloned()
-            .collect();
-        if !items.is_empty() {
-            grouped.push((feature.name.clone(), items));
+    let mut buckets: std::collections::HashMap<String, Vec<GeneratedTask>> =
+        std::collections::HashMap::new();
+    let mut leftovers: Vec<GeneratedTask> = Vec::new();
+
+    for task in tasks {
+        if let Some((_, feat_name)) = resolve_task_feature(payload, task) {
+            buckets
+                .entry(feat_name.trim().to_lowercase())
+                .or_default()
+                .push(task.clone());
+        } else {
+            leftovers.push(task.clone());
         }
     }
 
-    let assigned: std::collections::HashSet<String> = grouped
-        .iter()
-        .flat_map(|(_, items)| items.iter().map(|task| task.id.clone()))
-        .collect();
-    let leftovers: Vec<GeneratedTask> = tasks
-        .iter()
-        .filter(|task| !assigned.contains(&task.id))
-        .cloned()
-        .collect();
+    let mut grouped: Vec<(String, Vec<GeneratedTask>)> = Vec::new();
+    for feature in &features {
+        if let Some(items) = buckets.remove(&feature.name.trim().to_lowercase()) {
+            if !items.is_empty() {
+                grouped.push((feature.name.clone(), items));
+            }
+        }
+    }
+    for (_, items) in buckets {
+        if let Some(first) = items.first() {
+            if let Some((_, feat_name)) = resolve_task_feature(payload, first) {
+                grouped.push((feat_name, items));
+            }
+        }
+    }
     if !leftovers.is_empty() {
         grouped.push((strings(lang).prd_tasks_other.to_string(), leftovers));
     }

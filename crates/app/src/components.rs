@@ -38,11 +38,12 @@ pub fn Spinner(#[prop(optional, into)] label: Option<String>) -> impl IntoView {
 
 /* -------------------------------- top bar -------------------------------- */
 
-const RAIL: [(usize, &str, &str); 4] = [
+const RAIL: [(usize, &str, &str); 5] = [
     (2, "Penemuan", "Discovery"),
     (3, "Teknologi", "Tech Stack"),
     (4, "Peta Ciri", "Blueprint"),
     (5, "Studio PRD", "PRD Studio"),
+    (6, "Tugas", "Tasks"),
 ];
 
 #[component]
@@ -65,8 +66,7 @@ pub fn TopBar(
                 <a class="brand" href="/">
                     <span class="brand-mark"><Icon name="logo"/></span>
                     <span class="brand-text">
-                        <strong>"SpecKraf"</strong>
-                        <small>{move || strings(lang.get()).brand_tagline}</small>
+                        <strong>"Spec"<span class="brand-accent">"Kraf"</span></strong>
                     </span>
                 </a>
 
@@ -90,14 +90,16 @@ pub fn TopBar(
                                         class=class
                                         disabled=!enabled
                                         on:click=move |_| {
-                                            navigate(
-                                                &format!("/plans/{rail_plan}?step={index}"),
-                                                Default::default(),
-                                            );
+                                            let target = if index == 6 {
+                                                format!("/plans/{rail_plan}/tasks")
+                                            } else {
+                                                format!("/plans/{rail_plan}?step={index}")
+                                            };
+                                            navigate(&target, Default::default());
                                         }
                                     >
                                         <span class="step-dot">{index - 1}</span>
-                                        <span class="step-label">{lang.get_untracked().pick(ms, en)}</span>
+                                        <span class="step-label">{move || lang.get().pick(ms, en)}</span>
                                     </button>
                                 }
                             }).collect_view()}
@@ -156,8 +158,10 @@ pub fn TopBar(
 
 #[component]
 pub fn MarkdownView(#[prop(into)] content: Signal<String>) -> impl IntoView {
+    let store = use_store();
     Effect::new(move |_| {
         let _ = content.get();
+        let _ = store.theme.get();
         render_mermaid();
     });
     view! {
@@ -268,7 +272,7 @@ pub fn ByomDrawer() -> impl IntoView {
         leptos::task::spawn_local(async move {
             match crate::api::test_llm(&candidate).await {
                 Ok(result) => test_result.set(Some(Ok(fill(
-                    &strings(Lang::Ms).byom_test_ok,
+                    &strings(store.lang.get_untracked()).byom_test_ok,
                     &[("ms", &result.latency_ms.to_string())],
                 )))),
                 Err(error) => test_result.set(Some(Err(error))),
@@ -361,16 +365,20 @@ pub fn ByomDrawer() -> impl IntoView {
                 />
             </label>
 
-            <div class="inline-row">
-                <a
-                    class="link"
-                    href=move || current_preset.get().map(|preset| preset.docs_url).unwrap_or_default()
-                    target="_blank"
-                    rel="noopener noreferrer"
-                >
-                    {move || strings(lang.get()).byom_get_key}
-                </a>
-            </div>
+            {move || current_preset.get().and_then(|preset| {
+                (!preset.docs_url.is_empty()).then(|| view! {
+                    <div class="inline-row">
+                        <a
+                            class="link"
+                            href=preset.docs_url
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            {move || strings(lang.get()).byom_get_key}
+                        </a>
+                    </div>
+                })
+            })}
 
             <p class="privacy-note">{move || strings(lang.get()).byom_privacy}</p>
 
@@ -449,11 +457,8 @@ pub fn HistoryDrawer() -> impl IntoView {
                     } else {
                         plan.title.clone()
                     };
-                    let meta = format!(
-                        "{} · {}",
-                        status_label(lang.get_untracked(), &plan.status),
-                        format_date(&plan.updated_at)
-                    );
+                    let status_raw = plan.status.clone();
+                    let updated = plan.updated_at.clone();
                     view! {
                         <li class="plan-item">
                             <button class="plan-open" on:click={
@@ -461,7 +466,13 @@ pub fn HistoryDrawer() -> impl IntoView {
                                 move |_| open_plan(id_open.clone())
                             }>
                                 <strong>{title}</strong>
-                                <small class="muted">{meta.clone()}</small>
+                                <small class="muted">
+                                    {move || format!(
+                                        "{} · {}",
+                                        status_label(lang.get(), &status_raw),
+                                        format_date(&updated)
+                                    )}
+                                </small>
                             </button>
                             <button
                                 class="icon-btn danger"

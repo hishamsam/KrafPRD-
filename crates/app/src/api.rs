@@ -214,7 +214,7 @@ pub async fn start_roadmap(plan_id: &str, byom: &ByomConfig) -> Result<Roadmap, 
 }
 
 pub async fn roadmap_status(plan_id: &str) -> Result<Roadmap, String> {
-    let result: Value = get(&format!("/plan/roadmap/generate?planId={plan_id}")).await?;
+    let result: Value = get(&format!("/plan/roadmap/status?planId={plan_id}")).await?;
     Ok(Roadmap {
         title: result
             .get("title")
@@ -468,6 +468,58 @@ pub async fn generate_prd(
         return Err("Model returned an empty PRD document".into());
     }
     Ok(full)
+}
+
+/// Continues an already-started PRD that stopped early, streaming only the appended tail.
+pub async fn continue_prd(
+    plan_id: &str,
+    existing: &str,
+    byom: &ByomConfig,
+    mut on_delta: impl FnMut(&str),
+) -> Result<String, String> {
+    const ERROR_MARKER: &str = "\n\n__SPECKRAF_ERROR__:";
+    let body = serde_json::json!({
+        "planId": plan_id,
+        "content": existing,
+        "byom": byom,
+    });
+    let mut handle = fetch_stream(&format!("{API}/plan/prd/continue"), &body).await?;
+
+    let mut appended = String::new();
+    let mut pending = String::new();
+
+    while let Some(chunk) = handle.next_chunk().await? {
+        pending.push_str(&chunk);
+        if let Some(index) = pending.find(ERROR_MARKER) {
+            let safe = pending[..index].to_string();
+            if !safe.is_empty() {
+                appended.push_str(&safe);
+                on_delta(&safe);
+            }
+            let message = pending[index + ERROR_MARKER.len()..].trim().to_string();
+            return Err(if message.is_empty() {
+                "PRD continuation interrupted".into()
+            } else {
+                message
+            });
+        }
+        if pending.len() > ERROR_MARKER.len() {
+            let split = pending.len() - ERROR_MARKER.len();
+            let safe = pending[..split].to_string();
+            pending = pending[split..].to_string();
+            if !safe.is_empty() {
+                appended.push_str(&safe);
+                on_delta(&safe);
+            }
+        }
+    }
+
+    if !pending.is_empty() {
+        appended.push_str(&pending);
+        on_delta(&pending);
+    }
+
+    Ok(format!("{existing}{appended}"))
 }
 
 #[derive(Debug, Clone)]

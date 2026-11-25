@@ -65,6 +65,8 @@ fn http_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(600))
             .connect_timeout(std::time::Duration::from_secs(30))
+            .pool_max_idle_per_host(8)
+            .tcp_nodelay(true)
             .build()
             .expect("failed to build HTTP client")
     })
@@ -293,21 +295,26 @@ async fn upstream_error(prefix: &str, response: reqwest::Response) -> AppError {
     AppError::new(app_status, format!("{prefix} ({status}): {detail}"))
 }
 
-/// Reads a byte stream line by line, flushing the trailing unterminated line.
+/// Reads a byte stream line by line using a cursor so each chunk compacts at most once.
 async fn read_stream_lines<F>(response: reqwest::Response, mut on_line: F) -> AppResult<()>
 where
     F: FnMut(&str) -> AppResult<()>,
 {
     let mut stream = response.bytes_stream();
-    let mut buffer: Vec<u8> = Vec::new();
+    let mut buffer: Vec<u8> = Vec::with_capacity(8192);
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         buffer.extend_from_slice(&chunk);
-        while let Some(idx) = buffer.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = buffer.drain(..=idx).collect();
-            let line = String::from_utf8_lossy(&line);
-            on_line(line.trim_end_matches(['\r', '\n']))?;
+        let mut start = 0usize;
+        while let Some(rel) = buffer[start..].iter().position(|b| *b == b'\n') {
+            let end = start + rel;
+            let line = String::from_utf8_lossy(&buffer[start..end]);
+            on_line(line.trim_end_matches('\r'))?;
+            start = end + 1;
+        }
+        if start > 0 {
+            buffer.drain(..start);
         }
     }
     if !buffer.is_empty() {
@@ -411,7 +418,7 @@ async fn openai_stream(
         return Err(upstream_error("LLM error", response).await);
     }
 
-    // Some [OI]-compatible proxies ignore `stream: true` and answer with one JSON body.
+    // Some OpenAI-compatible proxies ignore `stream: true` and answer with one JSON body.
     let is_json = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -451,7 +458,6 @@ async fn openai_stream(
 
     let mut full = String::new();
     let mut saw_sse_data = false;
-    let mut saw_done = false;
     let mut finish_reason: Option<String> = None;
     let mut raw_lines: Vec<String> = Vec::new();
     let mut stream_error: Option<AppError> = None;
@@ -469,11 +475,7 @@ async fn openai_stream(
         }
         saw_sse_data = true;
         let payload = trimmed[5..].trim();
-        if payload.is_empty() {
-            return Ok(());
-        }
-        if payload == "[DONE]" {
-            saw_done = true;
+        if payload.is_empty() || payload == "[DONE]" {
             return Ok(());
         }
         let Ok(chunk) = serde_json::from_str::<Value>(payload) else {
@@ -492,7 +494,12 @@ async fn openai_stream(
             return Ok(());
         }
         let choice = chunk.pointer("/choices/0").unwrap_or(&Value::Null);
-        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+        if let Some(reason) = choice
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
             finish_reason = Some(reason.to_string());
         }
         let delta = extract_openai_choice_text(choice);
@@ -532,7 +539,7 @@ async fn openai_stream(
                     .unwrap_or("stop")
                     .to_string();
                 return Ok(StreamOutcome {
-                    completed: finish != "length",
+                    completed: !is_length_stop(Some(&finish)),
                     text,
                     finish_reason: Some(finish),
                 });
@@ -540,14 +547,20 @@ async fn openai_stream(
         }
     }
 
-    let completed = saw_done
-        || finish_reason
-            .as_deref()
-            .map(|r| r != "length")
-            .unwrap_or(false);
+    // Only treat the stream as cleanly finished when an explicit non-length
+    // finish_reason was observed (`[DONE]` alone can follow an early cutoff).
+    let completed = finish_reason
+        .as_deref()
+        .map(|r| !is_length_stop(Some(r)))
+        .unwrap_or(false);
+    let normalized_finish = if is_length_stop(finish_reason.as_deref()) {
+        Some("length".to_string())
+    } else {
+        finish_reason
+    };
     Ok(StreamOutcome {
         text: full,
-        finish_reason,
+        finish_reason: normalized_finish,
         completed,
     })
 }
@@ -1060,50 +1073,125 @@ pub fn parse_json(text: &str) -> AppResult<Value> {
     }
 }
 
-fn resolve_stream_max_tokens(cfg: &LlmConfig, requested: u32) -> u32 {
-    if requested != 8192 {
-        return requested;
-    }
-    if matches!(cfg.protocol, Protocol::Gemini | Protocol::Anthropic) {
-        return 16384;
-    }
-    let model = cfg.model.to_ascii_lowercase();
-    let big = ["gpt-4.1", "gpt-4o", "o1", "o3", "o4", "deepseek-reasoner"]
-        .iter()
-        .any(|prefix| model.starts_with(prefix));
-    if big {
+fn resolve_stream_max_tokens(_cfg: &LlmConfig, requested: u32) -> u32 {
+    if requested == 8192 {
         16384
     } else {
         requested
     }
 }
 
+fn is_length_stop(reason: Option<&str>) -> bool {
+    let Some(r) = reason else {
+        return false;
+    };
+    matches!(
+        r.trim().to_ascii_lowercase().as_str(),
+        "length" | "max_tokens" | "max_output_tokens" | "model_length" | "token_limit"
+    )
+}
+
+fn has_clean_markdown_ending(text: &str) -> bool {
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.ends_with(['.', '!', '?', '`', '|', ')', ']', '*', '"', '\''])
+}
+
+/// Detects structural truncation in streamed Markdown (unclosed fences,
+/// mid-row tables like `| **PAY-`, unclosed bold/code spans, dangling headings,
+/// or a 13-section PRD that stopped before Section 8).
+pub fn looks_truncated_markdown(text: &str) -> bool {
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let fence_count = trimmed
+        .lines()
+        .filter(|line| line.trim_start().starts_with("```"))
+        .count();
+    if fence_count % 2 == 1 {
+        return true;
+    }
+
+    let last_line = trimmed
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+
+    if last_line.starts_with('|') && !last_line.ends_with('|') {
+        return true;
+    }
+    if last_line.matches("**").count() % 2 == 1 {
+        return true;
+    }
+    if last_line.bytes().filter(|&b| b == b'`').count() % 2 == 1 {
+        return true;
+    }
+    if last_line.starts_with('#') {
+        return true;
+    }
+    if trimmed.ends_with([',', ':', '(', '[', '\\', '/'])
+        || trimmed.ends_with("-->")
+        || (trimmed.ends_with('-') && !trimmed.ends_with("---"))
+    {
+        return true;
+    }
+
+    // A 13-section PRD that didn't reach Sections 12-13 is incomplete.
+    let is_prd = trimmed.contains("\n## 1.") || trimmed.starts_with("## 1.");
+    if is_prd && !trimmed.contains("## 12.") && !trimmed.contains("## 13.") {
+        return true;
+    }
+
+    false
+}
+
+fn clean_continuation_prefix(chunk: &str) -> &str {
+    let trimmed = chunk.trim_start_matches(['\r', '\n']);
+    for tag in ["```markdown\n", "```markdown\r\n", "```md\n", "```md\r\n", "```\n", "```\r\n"] {
+        if let Some(rest) = trimmed.strip_prefix(tag) {
+            return rest;
+        }
+    }
+    chunk
+}
+
+/// Strips up to 200 chars of boundary overlap between `existing` and `addition`
+/// without allocating intermediate `Vec<char>` buffers.
 fn strip_boundary_overlap(existing: &str, addition: &str) -> String {
+    let addition = clean_continuation_prefix(addition);
     if existing.is_empty() || addition.is_empty() {
         return addition.to_string();
     }
-    let tail: String = existing
-        .chars()
+
+    let tail_start = existing
+        .char_indices()
         .rev()
-        .take(200)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
+        .nth(199)
+        .map(|(idx, _)| idx)
+        .unwrap_or(0);
+    let tail = &existing[tail_start..];
+
+    let max_chars = tail.chars().count().min(addition.chars().count());
+    let add_bounds: Vec<usize> = addition
+        .char_indices()
+        .take(max_chars + 1)
+        .map(|(idx, _)| idx)
         .collect();
+    let tail_bounds: Vec<usize> = tail.char_indices().map(|(idx, _)| idx).collect();
+    let tail_total = tail_bounds.len();
 
-    let max_check = tail.chars().count().min(addition.chars().count());
-    let addition_chars: Vec<char> = addition.chars().collect();
-    let tail_chars: Vec<char> = tail.chars().collect();
-
-    let mut len = max_check;
-    while len >= 12 {
-        let head: String = addition_chars.iter().take(len).collect();
-        let tail_suffix: String = tail_chars
-            .iter()
-            .skip(tail_chars.len().saturating_sub(len))
-            .collect();
-        if tail_suffix == head {
-            return addition_chars.iter().skip(len).collect();
+    let mut len = max_chars.min(add_bounds.len().saturating_sub(1));
+    while len >= 5 {
+        let add_end = add_bounds.get(len).copied().unwrap_or(addition.len());
+        let tail_offset = tail_bounds[tail_total - len];
+        if tail[tail_offset..] == addition[..add_end] {
+            return addition[add_end..].to_string();
         }
         len -= 1;
     }
@@ -1124,10 +1212,64 @@ async fn run_protocol_stream(
     }
 }
 
+fn is_max_tokens_rejected(err: &AppError) -> bool {
+    let lower = err.message.to_ascii_lowercase();
+    (lower.contains("400") || lower.contains("422") || lower.contains("invalid"))
+        && (lower.contains("max_tokens")
+            || lower.contains("max_completion_tokens")
+            || lower.contains("maxoutputtokens")
+            || lower.contains("token")
+            || lower.contains("range"))
+}
+
+async fn run_protocol_stream_with_fallback(
+    messages: &[Msg],
+    cfg: &LlmConfig,
+    temperature: f32,
+    max_tokens: u32,
+    sink: &mut (dyn FnMut(&str) + Send),
+) -> AppResult<(StreamOutcome, u32)> {
+    let mut emitted = false;
+    let mut tracked_sink = |delta: &str| {
+        if !delta.is_empty() {
+            emitted = true;
+            sink(delta);
+        }
+    };
+    match run_protocol_stream(messages, cfg, temperature, max_tokens, &mut tracked_sink).await {
+        Ok(outcome) => Ok((outcome, max_tokens)),
+        Err(err) if !emitted && max_tokens > 8192 && is_max_tokens_rejected(&err) => {
+            tracing::warn!(
+                model = %cfg.model,
+                from = max_tokens,
+                to = 8192,
+                "upstream rejected max_tokens, retrying with 8192"
+            );
+            match run_protocol_stream(messages, cfg, temperature, 8192, sink).await {
+                Ok(outcome) => Ok((outcome, 8192)),
+                Err(err2) if is_max_tokens_rejected(&err2) => {
+                    tracing::warn!(
+                        model = %cfg.model,
+                        from = 8192,
+                        to = 4096,
+                        "upstream rejected 8192 max_tokens, retrying with 4096"
+                    );
+                    Ok((
+                        run_protocol_stream(messages, cfg, temperature, 4096, sink).await?,
+                        4096,
+                    ))
+                }
+                Err(err2) => Err(err2),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Streaming completion across any supported BYOM protocol.
 ///
 /// Falls back to a non-streaming completion when the stream yields no text, and
-/// optionally continues automatically when the model is cut off by a token limit.
+/// automatically continues when cut off by a token limit or mid-document truncation.
 pub async fn stream(
     messages: &[Msg],
     cfg: &LlmConfig,
@@ -1144,11 +1286,11 @@ pub async fn stream(
         "llm stream"
     );
 
-    let effective_max = resolve_stream_max_tokens(cfg, max_tokens);
-    let first =
-        run_protocol_stream(messages, cfg, temperature, effective_max, sink).await?;
+    let initial_max = resolve_stream_max_tokens(cfg, max_tokens);
+    let (first, effective_max) =
+        run_protocol_stream_with_fallback(messages, cfg, temperature, initial_max, sink).await?;
 
-    let mut full = first.text;
+    let full = first.text;
     if full.trim().is_empty() {
         let fallback = complete(messages, cfg, temperature, effective_max).await?;
         if !fallback.trim().is_empty() {
@@ -1161,40 +1303,150 @@ pub async fn stream(
         .with_code("EMPTY_RESPONSE"));
     }
 
-    let mut needs_continue = auto_continue && (first.finish_reason.as_deref() == Some("length") || !first.completed);
+    let needs_continue = auto_continue
+        && (is_length_stop(first.finish_reason.as_deref())
+            || looks_truncated_markdown(&full)
+            || (!first.completed && !has_clean_markdown_ending(&full)));
 
-    for _ in 0..3 {
+    if !needs_continue {
+        return Ok(full);
+    }
+
+    continue_from_prefix(messages, cfg, temperature, effective_max, full, sink).await
+}
+
+/// Continues an already-started Markdown stream (e.g. a previously saved PRD
+/// that stopped early) until complete, streaming only newly appended deltas.
+pub async fn continue_stream(
+    messages: &[Msg],
+    cfg: &LlmConfig,
+    temperature: f32,
+    max_tokens: u32,
+    existing: &str,
+    sink: &mut (dyn FnMut(&str) + Send),
+) -> AppResult<String> {
+    assert_ready(cfg)?;
+    let effective_max = resolve_stream_max_tokens(cfg, max_tokens);
+    continue_from_prefix(
+        messages,
+        cfg,
+        temperature,
+        effective_max,
+        existing.to_string(),
+        sink,
+    )
+    .await
+}
+
+fn trim_incomplete_tail(text: &str) -> (&str, Option<&str>) {
+    let trimmed = text.trim_end();
+    let Some(pos) = trimmed.rfind('\n') else {
+        return (trimmed, None);
+    };
+    let last = trimmed[pos + 1..].trim();
+    if (last.starts_with('|') && !last.ends_with('|'))
+        || last.matches("**").count() % 2 == 1
+        || last.bytes().filter(|&b| b == b'`').count() % 2 == 1
+        || last.starts_with('#')
+    {
+        (&trimmed[..pos], Some(last))
+    } else {
+        (trimmed, None)
+    }
+}
+
+async fn continue_from_prefix(
+    messages: &[Msg],
+    cfg: &LlmConfig,
+    temperature: f32,
+    mut effective_max: u32,
+    mut full: String,
+    sink: &mut (dyn FnMut(&str) + Send),
+) -> AppResult<String> {
+    let mut needs_continue = true;
+    let mut stalled_once = false;
+
+    for pass in 0..6 {
         if !needs_continue {
             break;
         }
+        tracing::info!(
+            provider = %cfg.provider,
+            model = %cfg.model,
+            pass = pass + 1,
+            chars = full.len(),
+            "auto-continuing truncated stream"
+        );
 
-        let assistant_context = if full.chars().count() > 20000 {
-            let tail: String = full
-                .chars()
+        let use_line_fallback = stalled_once;
+        let (context_source, prompt_instruction) = if use_line_fallback {
+            let (clean_prefix, broken_tail) = trim_incomplete_tail(&full);
+            let last_complete = clean_prefix
+                .lines()
                 .rev()
-                .take(16000)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            format!("[...earlier sections omitted...]\n\n{tail}")
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim();
+            let note = match broken_tail {
+                Some(tail) => format!(
+                    "Sambung / Continue writing the remaining PRD cleanly. Your previous output stopped mid-line at `{tail}` right after `{last_complete}`. Continue starting from the interrupted item (finish that row/item and all remaining sections through Section 13) without repeating earlier sections and without ```markdown fences."
+                ),
+                None => format!(
+                    "Sambung / Continue writing all remaining PRD sections cleanly right after `{last_complete}` through Section 13 without repeating earlier sections and without ```markdown fences."
+                ),
+            };
+            (clean_prefix.to_string(), note)
         } else {
-            full.clone()
+            (
+                full.clone(),
+                "Sambung / Continue IMMEDIATELY from the exact last character of your previous response (even if cut off mid-word or mid-table row) without repeating any prior text, headings, or preamble, and without ```markdown fences. Complete all remaining sections through Section 13 cleanly.".to_string(),
+            )
+        };
+
+        let assistant_context = if context_source.chars().count() > 20000 {
+            let tail_start = context_source
+                .char_indices()
+                .rev()
+                .nth(15999)
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            format!(
+                "[...earlier sections omitted...]\n\n{}",
+                &context_source[tail_start..]
+            )
+        } else {
+            context_source
         };
 
         let mut cont_messages = messages.to_vec();
         cont_messages.push(Msg::new("assistant", assistant_context));
-        cont_messages.push(Msg::new(
-            "user",
-            "Sambung / Continue IMMEDIATELY from the exact last character of your previous response without repeating any prior text, headings, or preamble, and without ```markdown fences. Complete all remaining sections cleanly.",
-        ));
+        cont_messages.push(Msg::new("user", prompt_instruction));
 
-        let mut collected = String::new();
-        let next = {
+        // Buffer only the first ~220 chars of the continuation to strip any
+        // fences or boundary overlap, then stream all subsequent deltas live.
+        let mut prefix_buf = String::new();
+        let mut flushed_prefix = false;
+        let full_snapshot = full.clone();
+        let mut live_emitted = String::new();
+
+        let (next, used_max) = {
             let mut collector = |delta: &str| {
-                collected.push_str(delta);
+                if flushed_prefix {
+                    live_emitted.push_str(delta);
+                    sink(delta);
+                } else {
+                    prefix_buf.push_str(delta);
+                    if prefix_buf.chars().count() >= 220 {
+                        let addition = strip_boundary_overlap(&full_snapshot, &prefix_buf);
+                        if !addition.is_empty() {
+                            live_emitted.push_str(&addition);
+                            sink(&addition);
+                        }
+                        flushed_prefix = true;
+                    }
+                }
             };
-            run_protocol_stream(
+            run_protocol_stream_with_fallback(
                 &cont_messages,
                 cfg,
                 temperature,
@@ -1203,17 +1455,29 @@ pub async fn stream(
             )
             .await?
         };
+        effective_max = used_max;
 
-        let addition = strip_boundary_overlap(&full, &next.text);
-        if !addition.is_empty() {
-            full.push_str(&addition);
-            sink(&addition);
+        if !flushed_prefix && !prefix_buf.is_empty() {
+            let addition = strip_boundary_overlap(&full_snapshot, &prefix_buf);
+            if !addition.is_empty() {
+                live_emitted.push_str(&addition);
+                sink(&addition);
+            }
         }
 
-        if next.text.trim().is_empty() {
+        if live_emitted.trim().is_empty() && next.text.trim().is_empty() {
+            if !stalled_once {
+                stalled_once = true;
+                continue;
+            }
             break;
         }
-        needs_continue = next.finish_reason.as_deref() == Some("length") || !next.completed;
+        stalled_once = false;
+        full.push_str(&live_emitted);
+
+        needs_continue = is_length_stop(next.finish_reason.as_deref())
+            || looks_truncated_markdown(&full)
+            || (!next.completed && !has_clean_markdown_ending(&full));
     }
 
     Ok(full)
@@ -1345,5 +1609,32 @@ mod tests {
     #[test]
     fn keeps_text_without_overlap_intact() {
         assert_eq!(strip_boundary_overlap("abc", "xyz"), "xyz");
+    }
+
+    #[test]
+    fn detects_truncated_markdown_and_length_reasons() {
+        assert!(is_length_stop(Some("length")));
+        assert!(is_length_stop(Some("max_tokens")));
+        assert!(is_length_stop(Some("MAX_OUTPUT_TOKENS")));
+        assert!(!is_length_stop(Some("stop")));
+
+        // Exact mid-table cutoff pattern from truncated PRD streams
+        assert!(looks_truncated_markdown(
+            "# PRD\n\n## 6. Keperluan\n| **PAY-7** | Batal | **Penting** |\n| **PAY-"
+        ));
+        // Short 8-char overlap at mid-table boundary
+        assert_eq!(
+            strip_boundary_overlap("| **PAY-7** | Ok |\n| **PAY-", "| **PAY-8** | Baru |"),
+            "8** | Baru |"
+        );
+        let (clean, broken) = trim_incomplete_tail("## 6. Test\n| **PAY-7** | Ok |\n| **PAY-");
+        assert!(clean.ends_with("| **PAY-7** | Ok |"));
+        assert_eq!(broken, Some("| **PAY-"));
+        // Unclosed mermaid fence
+        assert!(looks_truncated_markdown("## 1. Overview\n```mermaid\nflowchart LR\n  A --> B"));
+        // Complete PRD ending cleanly
+        assert!(!looks_truncated_markdown(
+            "# PRD\n\n## 1. Overview\nDone.\n\n## 13. Glossary\n- **Term :** def."
+        ));
     }
 }

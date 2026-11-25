@@ -56,7 +56,7 @@ test.describe("SpecKraf E2E — Rust server + Leptos client", () => {
 
     // Switching provider swaps the model list and base URL.
     await dialog.locator("select").first().selectOption("anthropic");
-    await expect(dialog.locator("input.mono-input").first()).toHaveValue(/^$/);
+    await expect(dialog.locator("input.mono-input").first()).toHaveValue("claude-sonnet-4-5");
     await expect(dialog.locator(".combobox-input")).toHaveCount(0);
     await dialog.locator("select").first().selectOption("deepseek");
     await expect(dialog.locator("select").nth(1).locator("option")).toHaveCount(2);
@@ -117,7 +117,7 @@ test.describe("SpecKraf E2E — Rust server + Leptos client", () => {
     // --- Tech stack -------------------------------------------------------
     await expect(page.locator(".layer-grid")).toBeVisible();
     await page.locator(".mode-grid .mode-card").first().click();
-    await page.locator(".mode-grid + .btn.primary").click();
+    await page.locator(".tech-ai-panel .btn.primary").click();
     await expect(page.locator(".rationale")).toBeVisible({ timeout: 30_000 });
     const layers = await page.locator(".combobox-input").evaluateAll((els) =>
       els.map((el) => (el as HTMLInputElement).value),
@@ -127,9 +127,10 @@ test.describe("SpecKraf E2E — Rust server + Leptos client", () => {
 
     // --- Feature blueprint -------------------------------------------------
     await expect(page.locator(".tree-feature")).toHaveCount(4, { timeout: 60_000 });
+    await expect(page.locator(".title-input")).toHaveValue("Tempahan Klinik Pergigian");
     await expect(page.locator(".tree-sub")).toHaveCount(6);
     await page.locator(".seg button").nth(1).click();
-    await expect(page.locator(".graph-node")).toHaveCount(10);
+    await expect(page.locator(".graph-columns .graph-node")).toHaveCount(10);
     await page.locator(".seg button").nth(0).click();
     await page.locator(".stepper-actions .btn.primary").click();
 
@@ -138,11 +139,25 @@ test.describe("SpecKraf E2E — Rust server + Leptos client", () => {
     await expect(page.locator(".markdown h2")).not.toHaveCount(0);
     await expect(page.locator(".outline-item")).not.toHaveCount(0);
     await expect(page.locator(".markdown table").first()).toBeVisible();
-    // Mermaid diagrams are rendered to inline SVG by the client.
+    // Mermaid diagrams are rendered to inline SVG by the client with Fit/Zoom/Fullscreen controls.
     await expect(page.locator(".markdown .mermaid svg").first()).toBeVisible({ timeout: 30_000 });
+    const firstFrame = page.locator(".mermaid-frame").first();
+    await expect(firstFrame.locator(".mermaid-zoom")).toHaveText("Fit");
+    await firstFrame.locator('[data-act="in"]').click();
+    await expect(firstFrame.locator(".mermaid-zoom")).toHaveText("125%");
+    await firstFrame.locator('[data-act="fit"]').click();
+    await expect(firstFrame.locator(".mermaid-zoom")).toHaveText("Fit");
+    await firstFrame.locator('[data-act="fs"]').click();
+    await expect(firstFrame).toHaveClass(/is-fullscreen/);
+    await page.keyboard.press("Escape");
+    await expect(firstFrame).not.toHaveClass(/is-fullscreen/);
     await expect(page.locator(".version-select option")).toHaveCount(1);
 
-    // --- Chat revision ------------------------------------------------------
+    // --- Chat revision (collapsible + live update) ---------------------------
+    await page.locator(".chat-head .icon-btn").click();
+    await expect(page.locator(".chat-rail")).toBeHidden();
+    await page.locator(".chat-fab").click();
+    await expect(page.locator(".chat-rail")).toBeVisible();
     await page.locator(".chat-input textarea").fill("Tambah keperluan audit log dan had kadar API.");
     await page.locator(".chat-input .btn.primary").click();
     await expect(page.locator(".chat-bubble")).toHaveCount(3, { timeout: 60_000 });
@@ -182,6 +197,7 @@ test.describe("SpecKraf E2E — Rust server + Leptos client", () => {
     await tasksPage.waitForURL(/\/plans\/[0-9a-f-]+\/tasks$/);
     await expect(tasksPage.locator(".board-column")).toHaveCount(3);
     await expect(tasksPage.locator(".task-card")).toHaveCount(5);
+    await expect(tasksPage.locator(".filter-pill")).not.toHaveCount(0);
 
     // Board → list view.
     await tasksPage.locator(".seg button").nth(1).click();

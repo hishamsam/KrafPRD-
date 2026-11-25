@@ -2,26 +2,40 @@
 //! GFM tables, fenced code (with Mermaid passthrough), headings with anchors,
 //! nested lists, blockquotes and inline formatting.
 
-pub fn escape_html(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-fn escape_char(c: char) -> String {
-    match c {
-        '&' => "&amp;".into(),
-        '<' => "&lt;".into(),
-        '>' => "&gt;".into(),
-        '"' => "&quot;".into(),
-        _ => c.to_string(),
+pub fn push_escaped_html(out: &mut String, input: &str) {
+    out.reserve(input.len());
+    for byte_chunk in input.split_inclusive(['&', '<', '>', '"']) {
+        let last = byte_chunk.as_bytes().last().copied();
+        match last {
+            Some(b'&') => {
+                out.push_str(&byte_chunk[..byte_chunk.len() - 1]);
+                out.push_str("&amp;");
+            }
+            Some(b'<') => {
+                out.push_str(&byte_chunk[..byte_chunk.len() - 1]);
+                out.push_str("&lt;");
+            }
+            Some(b'>') => {
+                out.push_str(&byte_chunk[..byte_chunk.len() - 1]);
+                out.push_str("&gt;");
+            }
+            Some(b'"') => {
+                out.push_str(&byte_chunk[..byte_chunk.len() - 1]);
+                out.push_str("&quot;");
+            }
+            _ => out.push_str(byte_chunk),
+        }
     }
 }
 
+pub fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    push_escaped_html(&mut out, input);
+    out
+}
+
 fn slugify(text: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut last_dash = false;
     for c in text.chars() {
         if c.is_alphanumeric() {
@@ -37,117 +51,112 @@ fn slugify(text: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
-    if needle.is_empty() || chars.len() < needle.len() {
-        return None;
-    }
-    let mut i = from;
-    while i + needle.len() <= chars.len() {
-        if chars[i..i + needle.len()] == *needle {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn inline(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::new();
+fn push_inline(out: &mut String, text: &str) {
+    let bytes = text.as_bytes();
     let mut i = 0usize;
 
-    while i < chars.len() {
-        let c = chars[i];
-
-        if c == '`' {
-            if let Some(end) = find_seq(&chars, i + 1, &['`']) {
-                let code: String = chars[i + 1..end].iter().collect();
-                out.push_str("<code>");
-                out.push_str(&escape_html(&code));
-                out.push_str("</code>");
-                i = end + 1;
-                continue;
-            }
-        }
-
-        if c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            if let Some(end) = find_seq(&chars, i + 2, &['*', '*']) {
-                let inner: String = chars[i + 2..end].iter().collect();
-                out.push_str("<strong>");
-                out.push_str(&inline(&inner));
-                out.push_str("</strong>");
-                i = end + 2;
-                continue;
-            }
-        }
-
-        if c == '~' && i + 1 < chars.len() && chars[i + 1] == '~' {
-            if let Some(end) = find_seq(&chars, i + 2, &['~', '~']) {
-                let inner: String = chars[i + 2..end].iter().collect();
-                out.push_str("<del>");
-                out.push_str(&inline(&inner));
-                out.push_str("</del>");
-                i = end + 2;
-                continue;
-            }
-        }
-
-        if c == '*' {
-            if let Some(end) = find_seq(&chars, i + 1, &['*']) {
-                let inner: String = chars[i + 1..end].iter().collect();
-                if !inner.trim().is_empty() {
-                    out.push_str("<em>");
-                    out.push_str(&inline(&inner));
-                    out.push_str("</em>");
-                    i = end + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'`' => {
+                if let Some(rel) = text[i + 1..].find('`') {
+                    let code = &text[i + 1..i + 1 + rel];
+                    out.push_str("<code>");
+                    push_escaped_html(out, code);
+                    out.push_str("</code>");
+                    i += 1 + rel + 1;
                     continue;
                 }
             }
-        }
-
-        if c == '_' {
-            if let Some(end) = find_seq(&chars, i + 1, &['_']) {
-                let inner: String = chars[i + 1..end].iter().collect();
-                if !inner.trim().is_empty() && !inner.contains(' ') {
-                    out.push_str("<em>");
-                    out.push_str(&inline(&inner));
-                    out.push_str("</em>");
-                    i = end + 1;
+            b'*' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                if let Some(rel) = text[i + 2..].find("**") {
+                    let inner = &text[i + 2..i + 2 + rel];
+                    out.push_str("<strong>");
+                    push_inline(out, inner);
+                    out.push_str("</strong>");
+                    i += 2 + rel + 2;
                     continue;
                 }
             }
-        }
-
-        if c == '[' {
-            if let Some(close) = find_seq(&chars, i + 1, &[']']) {
-                if close + 1 < chars.len() && chars[close + 1] == '(' {
-                    if let Some(paren) = find_seq(&chars, close + 2, &[')']) {
-                        let label: String = chars[i + 1..close].iter().collect();
-                        let href: String = chars[close + 2..paren].iter().collect();
-                        let href = href.split_whitespace().next().unwrap_or("").to_string();
-                        let safe = if href.starts_with("http://")
-                            || href.starts_with("https://")
-                            || href.starts_with('#')
-                        {
-                            href
-                        } else {
-                            "#".to_string()
-                        };
-                        out.push_str(&format!(
-                            "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>",
-                            escape_html(&safe),
-                            inline(&label)
-                        ));
-                        i = paren + 1;
+            b'~' if i + 1 < bytes.len() && bytes[i + 1] == b'~' => {
+                if let Some(rel) = text[i + 2..].find("~~") {
+                    let inner = &text[i + 2..i + 2 + rel];
+                    out.push_str("<del>");
+                    push_inline(out, inner);
+                    out.push_str("</del>");
+                    i += 2 + rel + 2;
+                    continue;
+                }
+            }
+            b'*' => {
+                if let Some(rel) = text[i + 1..].find('*') {
+                    let inner = &text[i + 1..i + 1 + rel];
+                    if !inner.trim().is_empty() {
+                        out.push_str("<em>");
+                        push_inline(out, inner);
+                        out.push_str("</em>");
+                        i += 1 + rel + 1;
                         continue;
                     }
                 }
             }
+            b'_' => {
+                if let Some(rel) = text[i + 1..].find('_') {
+                    let inner = &text[i + 1..i + 1 + rel];
+                    if !inner.trim().is_empty() && !inner.contains(' ') {
+                        out.push_str("<em>");
+                        push_inline(out, inner);
+                        out.push_str("</em>");
+                        i += 1 + rel + 1;
+                        continue;
+                    }
+                }
+            }
+            b'[' => {
+                if let Some(close_rel) = text[i + 1..].find(']') {
+                    let close = i + 1 + close_rel;
+                    if close + 1 < bytes.len() && bytes[close + 1] == b'(' {
+                        if let Some(paren_rel) = text[close + 2..].find(')') {
+                            let label = &text[i + 1..close];
+                            let href_raw = &text[close + 2..close + 2 + paren_rel];
+                            let href = href_raw.split_whitespace().next().unwrap_or("");
+                            let safe = if href.starts_with("http://")
+                                || href.starts_with("https://")
+                                || href.starts_with('#')
+                            {
+                                href
+                            } else {
+                                "#"
+                            };
+                            out.push_str("<a href=\"");
+                            push_escaped_html(out, safe);
+                            out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">");
+                            push_inline(out, label);
+                            out.push_str("</a>");
+                            i = close + 2 + paren_rel + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
 
-        out.push_str(&escape_char(c));
-        i += 1;
+        // Advance one UTF-8 character safely and push with HTML escaping.
+        let ch = text[i..].chars().next().expect("valid utf8 boundary");
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+        i += ch.len_utf8();
     }
+}
+
+fn inline(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    push_inline(&mut out, text);
     out
 }
 
@@ -244,7 +253,7 @@ fn render_list(items: &[(usize, bool, String)]) -> String {
 
 pub fn render_markdown(markdown: &str) -> String {
     let lines: Vec<&str> = markdown.lines().collect();
-    let mut out = String::new();
+    let mut out = String::with_capacity(markdown.len() + markdown.len() / 4);
     let mut i = 0usize;
 
     while i < lines.len() {
@@ -265,9 +274,14 @@ pub fn render_markdown(markdown: &str) -> String {
                 body.push(lines[i]);
                 i += 1;
             }
-            i += 1;
+            let closed = i < lines.len();
+            if closed {
+                i += 1;
+            }
             let code = body.join("\n");
-            if lang == "mermaid" {
+            // Wait for the closing fence before emitting a Mermaid mount so
+            // streaming partial diagrams do not trigger Mermaid syntax errors.
+            if lang == "mermaid" && closed {
                 out.push_str(&format!(
                     "<pre class=\"mermaid\">{}</pre>",
                     escape_html(&code)
@@ -515,6 +529,13 @@ mod tests {
         let html = render_markdown("```mermaid\nflowchart LR\n  A --> B\n```");
         assert!(html.contains("class=\"mermaid\""));
         assert!(html.contains("flowchart LR"));
+    }
+
+    #[test]
+    fn defers_unclosed_mermaid_fence_until_closed() {
+        let html = render_markdown("```mermaid\nflowchart LR\n  A -->");
+        assert!(!html.contains("class=\"mermaid\""));
+        assert!(html.contains("language-mermaid"));
     }
 
     #[test]

@@ -41,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let index = config.static_dir.join("index.html");
     let static_files = ServeDir::new(&config.static_dir)
-        .not_found_service(ServeFile::new(index));
+        .fallback(ServeFile::new(index));
 
     let app = Router::new()
         .nest("/api", api)

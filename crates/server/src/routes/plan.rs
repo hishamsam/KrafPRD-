@@ -32,6 +32,7 @@ pub fn router() -> Router<AppState> {
         .route("/plan/save-document", post(save_document))
         .route("/plan/documents", get(list_documents))
         .route("/plan/generate", post(generate_prd))
+        .route("/plan/prd/continue", post(continue_prd))
         .route("/plan/tech/recommend", post(recommend_tech))
         .route("/plan/roadmap/generate", post(generate_roadmap))
         .route("/plan/roadmap/status", get(roadmap_status))
@@ -138,6 +139,46 @@ async fn sync_plan_model_meta(
     Ok(())
 }
 
+fn match_roadmap_feature_name<'a>(features: &'a [Feature], candidate: &str) -> Option<&'a str> {
+    let clean = candidate.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(f) = features.iter().find(|f| f.name.trim() == clean) {
+        return Some(f.name.as_str());
+    }
+    let lower = clean.to_lowercase();
+    if let Some(f) = features.iter().find(|f| f.name.trim().to_lowercase() == lower) {
+        return Some(f.name.as_str());
+    }
+    let stripped_lower = strip_feature_code(clean).to_lowercase();
+    if !stripped_lower.is_empty() {
+        if let Some(f) = features
+            .iter()
+            .find(|f| strip_feature_code(&f.name).to_lowercase() == stripped_lower)
+        {
+            return Some(f.name.as_str());
+        }
+    }
+    if let Some(idx) = parse_feature_code_index(clean).or_else(|| {
+        let first = clean.split([':', '-', '—', '.', ' ']).next().unwrap_or("");
+        parse_feature_code_index(first)
+    }) {
+        if let Some(f) = features.get(idx) {
+            return Some(f.name.as_str());
+        }
+    }
+    if stripped_lower.chars().count() >= 5 {
+        if let Some(f) = features.iter().find(|f| {
+            let fl = strip_feature_code(&f.name).to_lowercase();
+            fl.contains(&stripped_lower) || stripped_lower.contains(&fl)
+        }) {
+            return Some(f.name.as_str());
+        }
+    }
+    None
+}
+
 fn normalize_roadmap_payload(input: &Value, fallback: &str) -> Roadmap {
     let raw_features = input
         .get("features")
@@ -146,12 +187,14 @@ fn normalize_roadmap_payload(input: &Value, fallback: &str) -> Roadmap {
         .unwrap_or_default();
     let raw_subs = input
         .get("subFeatures")
+        .or_else(|| input.get("sub_features"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
 
     let mut features = Vec::new();
     let mut valid_names: HashSet<String> = HashSet::new();
+    let mut nested_subs: Vec<Value> = Vec::new();
     for feature in raw_features {
         let name = feature
             .get("name")
@@ -163,6 +206,19 @@ fn normalize_roadmap_payload(input: &Value, fallback: &str) -> Roadmap {
             continue;
         }
         valid_names.insert(name.clone());
+        if let Some(subs) = feature
+            .get("subFeatures")
+            .or_else(|| feature.get("sub_features"))
+            .and_then(Value::as_array)
+        {
+            for s in subs {
+                let mut obj = s.clone();
+                if let Some(map) = obj.as_object_mut() {
+                    map.entry("parentName").or_insert_with(|| json!(name));
+                }
+                nested_subs.push(obj);
+            }
+        }
         features.push(Feature {
             id: Some(
                 feature
@@ -184,20 +240,22 @@ fn normalize_roadmap_payload(input: &Value, fallback: &str) -> Roadmap {
     }
 
     let mut sub_features = Vec::new();
-    for sub in raw_subs {
+    for sub in raw_subs.into_iter().chain(nested_subs) {
         let name = sub
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
             .to_string();
-        let parent_name = sub
+        let raw_parent = sub
             .get("parentName")
+            .or_else(|| sub.get("parent_name"))
             .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if name.is_empty() || !valid_names.contains(&parent_name) {
+            .unwrap_or("");
+        let Some(canonical_parent) = match_roadmap_feature_name(&features, raw_parent) else {
+            continue;
+        };
+        if name.is_empty() {
             continue;
         }
         sub_features.push(SubFeature {
@@ -216,7 +274,7 @@ fn normalize_roadmap_payload(input: &Value, fallback: &str) -> Roadmap {
                 .unwrap_or("")
                 .trim()
                 .to_string(),
-            parent_name,
+            parent_name: canonical_parent.to_string(),
         });
     }
 
@@ -248,19 +306,128 @@ impl NonEmpty for String {
     }
 }
 
-fn match_feature_id(
-    by_name: &HashMap<String, String>,
-    by_lower: &HashMap<String, String>,
-    feature_name: Option<&str>,
-) -> Option<String> {
-    let name = feature_name?.trim();
-    if name.is_empty() {
+fn strip_feature_code(input: &str) -> &str {
+    let trimmed = input.trim();
+    let rest = if let Some(after_f) = trimmed.strip_prefix('F').or_else(|| trimmed.strip_prefix('f')) {
+        let digits = after_f.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 {
+            let tail = &after_f[digits..];
+            tail.trim_start_matches([':', '-', '—', '.', ' '])
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    rest.trim()
+}
+
+fn parse_feature_code_index(token: &str) -> Option<usize> {
+    let clean = token.trim().trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    let after_f = clean.strip_prefix('F').or_else(|| clean.strip_prefix('f'))?;
+    if after_f.is_empty() || !after_f.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    by_name
-        .get(name)
-        .or_else(|| by_lower.get(&name.to_lowercase()))
-        .cloned()
+    after_f.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
+}
+
+fn find_feature_code_in_text(text: &str) -> Option<usize> {
+    for raw in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if let Some(idx) = parse_feature_code_index(raw) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn match_feature_by_label(top_features: &[GeneratedFeature], candidate: &str) -> Option<String> {
+    let clean = candidate.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(found) = top_features.iter().find(|f| f.name.trim() == clean) {
+        return Some(found.id.clone());
+    }
+    let lower = clean.to_lowercase();
+    if let Some(found) = top_features.iter().find(|f| f.name.trim().to_lowercase() == lower) {
+        return Some(found.id.clone());
+    }
+    let stripped_lower = strip_feature_code(clean).to_lowercase();
+    if !stripped_lower.is_empty() {
+        if let Some(found) = top_features
+            .iter()
+            .find(|f| strip_feature_code(&f.name).to_lowercase() == stripped_lower)
+        {
+            return Some(found.id.clone());
+        }
+    }
+    if let Some(idx) = parse_feature_code_index(clean) {
+        if let Some(found) = top_features.get(idx) {
+            return Some(found.id.clone());
+        }
+    }
+    let first_token = clean.split([':', '-', '—', '.', ' ']).next().unwrap_or("");
+    if let Some(idx) = parse_feature_code_index(first_token) {
+        if let Some(found) = top_features.get(idx) {
+            return Some(found.id.clone());
+        }
+    }
+    if stripped_lower.chars().count() >= 5 {
+        if let Some(found) = top_features.iter().find(|f| {
+            let fl = strip_feature_code(&f.name).to_lowercase();
+            fl.contains(&stripped_lower) || stripped_lower.contains(&fl)
+        }) {
+            return Some(found.id.clone());
+        }
+    }
+    None
+}
+
+fn resolve_task_feature_id(
+    top_features: &[GeneratedFeature],
+    roadmap: Option<&Roadmap>,
+    feature_name: Option<&str>,
+    sub_feature_name: Option<&str>,
+    description: Option<&str>,
+) -> Option<String> {
+    if top_features.is_empty() {
+        return None;
+    }
+    if let Some(name) = feature_name {
+        if let Some(id) = match_feature_by_label(top_features, name) {
+            return Some(id);
+        }
+    }
+    let bracket_sub = description.and_then(|d| {
+        let rest = d.trim_start().strip_prefix('[')?;
+        let end = rest.find(']')?;
+        let inside = rest[..end].trim();
+        (!inside.is_empty()).then_some(inside)
+    });
+    for sub_candidate in [sub_feature_name, bracket_sub].into_iter().flatten() {
+        let sub_lower = sub_candidate.trim().to_lowercase();
+        if sub_lower.is_empty() {
+            continue;
+        }
+        if let Some(rm) = roadmap {
+            if let Some(sub) = rm.sub_features.iter().find(|s| {
+                let sn = s.name.trim().to_lowercase();
+                sn == sub_lower || sn.contains(&sub_lower) || sub_lower.contains(&sn)
+            }) {
+                if let Some(id) = match_feature_by_label(top_features, &sub.parent_name) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    if let Some(desc) = description {
+        if let Some(idx) = find_feature_code_in_text(desc) {
+            if let Some(found) = top_features.get(idx) {
+                return Some(found.id.clone());
+            }
+        }
+    }
+    None
 }
 
 
@@ -285,10 +452,11 @@ fn sanitize_prd_markdown(markdown: &str) -> String {
     if let Some(rest) = out.strip_prefix("```") {
         let (tag, body) = rest.split_once('\n').unwrap_or(("", rest));
         let tag = tag.trim().to_ascii_lowercase();
-        if (tag.is_empty() || tag == "markdown" || tag == "md") && body.trim_end().ends_with("```") {
-            out = body
-                .trim_end()
-                .trim_end_matches("```")
+        if tag.is_empty() || tag == "markdown" || tag == "md" {
+            let trimmed_body = body.trim_end();
+            out = trimmed_body
+                .strip_suffix("```")
+                .unwrap_or(trimmed_body)
                 .trim()
                 .to_string();
         }
@@ -466,7 +634,7 @@ async fn questions(
     let questions: Vec<Value> = data
         .get("questions")
         .and_then(Value::as_array)
-        .map(|items| items.iter().take(6).collect::<Vec<_>>())
+        .map(|items| items.iter().take(7).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
         .enumerate()
@@ -540,11 +708,16 @@ async fn recommend_tech(
     .await?;
 
     let field = |key: &str| {
-        data.get(key)
+        let raw = data
+            .get(key)
             .and_then(Value::as_str)
             .unwrap_or("")
-            .trim()
-            .to_string()
+            .trim();
+        if raw.eq_ignore_ascii_case("null") || raw.eq_ignore_ascii_case("undefined") {
+            String::new()
+        } else {
+            raw.to_string()
+        }
     };
     Ok(Json(json!({
         "frontend": field("frontend"),
@@ -827,17 +1000,20 @@ async fn generate_prd(
                 )
                 .await;
 
-                let _ = db::add_chat(
-                    &task_state.pool,
-                    &task_plan.id,
-                    "assistant",
-                    &msg(
+                let note = if llm::looks_truncated_markdown(&full) {
+                    msg(
+                        &task_plan.language,
+                        "Penjanaan PRD terhenti lebih awal daripada model. Taip \"Sambung PRD hingga lengkap\" di sini untuk menyambung baki bahagian yang tertinggal.",
+                        "PRD generation stopped early by the model. Type \"Continue PRD until complete\" here to finish the remaining sections.",
+                    )
+                } else {
+                    msg(
                         &task_plan.language,
                         "PRD awal selesai disusun. Minta sebarang semakan atau penambahbaikan di sini.",
                         "Initial PRD is ready. Request any revisions or refinements here.",
-                    ),
-                )
-                .await;
+                    )
+                };
+                let _ = db::add_chat(&task_state.pool, &task_plan.id, "assistant", &note).await;
             }
             Err(err) => {
                 let has_valid_doc = db::list_documents(&task_state.pool, &task_plan.id)
@@ -856,6 +1032,117 @@ async fn generate_prd(
                     &task_plan.id,
                     PlanPatch {
                         status: Some(status.into()),
+                        ..Default::default()
+                    },
+                )
+                .await;
+                let _ = tx.send(format!("\n\n__SPECKRAF_ERROR__:{}", err.message));
+            }
+        }
+    });
+
+    let stream = async_stream::stream! {
+        while let Some(chunk) = rx.recv().await {
+            yield Ok::<Bytes, Infallible>(Bytes::from(chunk));
+        }
+    };
+
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache, no-transform"),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
+}
+
+async fn continue_prd(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> AppResult<Response> {
+    let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
+    let plan = require_plan(&state, plan_id).await?;
+    let byom = parse_byom(&body)?;
+
+    let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
+    if cfg.requires_key && cfg.api_key.is_empty() {
+        return Err(AppError::unauthorized(msg(
+            &plan.language,
+            "Kunci API belum ditetapkan. Sila lengkapkan tetapan BYOM terlebih dahulu.",
+            "API key is not configured. Please complete your BYOM settings first.",
+        )));
+    }
+
+    let existing = body
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|s| !s.trim().is_empty())
+        .or(db::latest_document(&state.pool, &plan.id)
+            .await?
+            .map(|d| d.content))
+        .unwrap_or_default();
+
+    if existing.trim().is_empty() {
+        return Err(AppError::bad_request("No existing PRD content to continue"));
+    }
+
+    db::update_plan(
+        &state.pool,
+        &plan.id,
+        PlanPatch {
+            status: Some("generating".into()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    sync_plan_model_meta(&state, &plan.id, &byom, true).await?;
+
+    let attachments = db::list_attachments(&state.pool, &plan.id).await?;
+    let messages = prompts::prd_prompt(&plan, &attachments);
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+
+    let task_state = state.clone();
+    let task_plan = plan.clone();
+    let task_cfg = cfg.clone();
+    tokio::spawn(async move {
+        let delta_tx = tx.clone();
+        let mut sink = move |delta: &str| {
+            let _ = delta_tx.send(delta.to_string());
+        };
+
+        let result =
+            llm::continue_stream(&messages, &task_cfg, 0.5, 8192, &existing, &mut sink).await;
+        drop(sink);
+
+        match result {
+            Ok(text) => {
+                let full = sanitize_prd_markdown(&text);
+                if let Err(err) = db::save_document(&task_state.pool, &task_plan.id, &full).await {
+                    let _ = tx.send(format!("\n\n__SPECKRAF_ERROR__:{}", err.message));
+                    return;
+                }
+                let title = extract_title(&full).or_else(|| task_plan.title.clone());
+                let _ = db::update_plan(
+                    &task_state.pool,
+                    &task_plan.id,
+                    PlanPatch {
+                        status: Some("completed".into()),
+                        step: Some(task_plan.step.max(5)),
+                        title,
+                        ..Default::default()
+                    },
+                )
+                .await;
+            }
+            Err(err) => {
+                let _ = db::update_plan(
+                    &task_state.pool,
+                    &task_plan.id,
+                    PlanPatch {
+                        status: Some("completed".into()),
                         ..Default::default()
                     },
                 )
@@ -1174,19 +1461,22 @@ async fn generate_tasks_inner(
     )
     .await?;
 
-    let top_features: Vec<GeneratedFeature> = db::list_features(&state.pool, &plan.id)
+    let mut top_features: Vec<GeneratedFeature> = db::list_features(&state.pool, &plan.id)
         .await?
         .into_iter()
         .filter(|f| f.parent_id.is_none())
         .collect();
-    let by_name: HashMap<String, String> = top_features
-        .iter()
-        .map(|f| (f.name.trim().to_string(), f.id.clone()))
-        .collect();
-    let by_lower: HashMap<String, String> = top_features
-        .iter()
-        .map(|f| (f.name.trim().to_lowercase(), f.id.clone()))
-        .collect();
+    if top_features.is_empty() {
+        if let Some(roadmap) = plan.roadmap.as_ref() {
+            if !roadmap.features.is_empty() {
+                top_features = db::sync_roadmap_features(&state.pool, &plan.id, roadmap)
+                    .await?
+                    .into_iter()
+                    .filter(|f| f.parent_id.is_none())
+                    .collect();
+            }
+        }
+    }
 
     let new_tasks: Vec<NewTask> = data
         .get("tasks")
@@ -1199,26 +1489,28 @@ async fn generate_tasks_inner(
             if title.is_empty() {
                 return None;
             }
+            let sub_name = task.get("subFeatureName").and_then(Value::as_str);
             let description = task
                 .get("description")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
-                .map(|desc| {
-                    match task.get("subFeatureName").and_then(Value::as_str) {
-                        Some(sub) if !sub.trim().is_empty() => {
-                            format!("[{}] {}", sub.trim(), desc).trim().to_string()
-                        }
-                        _ => desc.to_string(),
+                .map(|desc| match sub_name {
+                    Some(sub) if !sub.trim().is_empty() => {
+                        format!("[{}] {}", sub.trim(), desc).trim().to_string()
                     }
+                    _ => desc.to_string(),
                 });
+            let feature_id = resolve_task_feature_id(
+                &top_features,
+                plan.roadmap.as_ref(),
+                task.get("featureName").and_then(Value::as_str),
+                sub_name,
+                description.as_deref(),
+            );
             Some(NewTask {
                 id: None,
-                feature_id: match_feature_id(
-                    &by_name,
-                    &by_lower,
-                    task.get("featureName").and_then(Value::as_str),
-                ),
+                feature_id,
                 title,
                 description,
                 status: None,
@@ -1242,12 +1534,25 @@ async fn generation_stream(
 ) -> impl IntoResponse {
     let plan_id = query.get("planId").cloned().unwrap_or_default();
     let sender = state.sender_for(&plan_id);
+    // Subscribe before snapshotting `current` so no transition is missed between them.
     let mut receiver = sender.subscribe();
     let current = state.job(&plan_id);
+    let initial_tasks = if current
+        .as_ref()
+        .and_then(|j| j.get("status").and_then(Value::as_str))
+        == Some("done")
+    {
+        db::list_tasks(&state.pool, &plan_id).await.ok()
+    } else {
+        None
+    };
 
     let stream = async_stream::stream! {
         if let Some(job) = current {
             yield Ok::<_, Infallible>(Event::default().event("job").data(job.to_string()));
+        }
+        if let Some(tasks) = initial_tasks {
+            yield Ok(Event::default().event("tasks").data(json!({ "tasks": tasks }).to_string()));
         }
         loop {
             match receiver.recv().await {
@@ -1465,7 +1770,7 @@ async fn agent_handoff(
             } else {
                 "Semak dahulu sama ada alat `context7` (`resolve-library-id`, `query-docs`) sudah tersedia dalam persekitaran ejen anda. Jika BELUM terpasang, pasang atau konfigurasikan `@upstash/context7-mcp` terlebih dahulu sebelum menulis kod:".to_string()
             },
-            "- [CC]: `claude mcp add context7 -- npx -y @upstash/context7-mcp`".to_string(),
+            "- Claude Code: `claude mcp add context7 -- npx -y @upstash/context7-mcp`".to_string(),
             "- Codex CLI: `codex mcp add context7 -- npx -y @upstash/context7-mcp`".to_string(),
             "- Gemini CLI: `gemini mcp add context7 npx -y @upstash/context7-mcp`".to_string(),
             "- OpenCode (`opencode.json`): `\"context7\": { \"type\": \"local\", \"command\": [\"npx\", \"-y\", \"@upstash/context7-mcp\"] }`".to_string(),
@@ -1655,4 +1960,78 @@ fn parse_byom(body: &Value) -> AppResult<Option<ByomConfig>> {
         .map(serde_json::from_value)
         .transpose()
         .map_err(AppError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_prd_preserves_trailing_mermaid_fence() {
+        let raw = "```markdown\n# Tajuk\n\n```mermaid\nflowchart LR\n  A --> B\n```\n```";
+        let cleaned = sanitize_prd_markdown(raw);
+        assert!(cleaned.starts_with("# Tajuk"));
+        assert!(cleaned.ends_with("```"));
+        assert!(cleaned.contains("```mermaid\nflowchart LR\n  A --> B\n```"));
+    }
+
+    #[test]
+    fn sanitize_prd_strips_unclosed_outer_markdown_fence() {
+        let raw = "```markdown\n# Tajuk\n\nIsi kandungan";
+        let cleaned = sanitize_prd_markdown(raw);
+        assert_eq!(cleaned, "# Tajuk\n\nIsi kandungan");
+    }
+
+    #[test]
+    fn resolves_task_feature_across_codes_prefixes_and_subfeatures() {
+        let features = vec![
+            GeneratedFeature {
+                id: "f1-id".into(),
+                plan_id: "p1".into(),
+                parent_id: None,
+                name: "Pengurusan Akaun Perniagaan".into(),
+                summary: None,
+            },
+            GeneratedFeature {
+                id: "f2-id".into(),
+                plan_id: "p1".into(),
+                parent_id: None,
+                name: "Pengiraan SST dan Diskaun".into(),
+                summary: None,
+            },
+        ];
+        let roadmap = Roadmap {
+            title: "InvoisPKS".into(),
+            features: vec![],
+            sub_features: vec![SubFeature {
+                id: None,
+                name: "Enjin SST".into(),
+                summary: String::new(),
+                parent_name: "Pengiraan SST dan Diskaun".into(),
+            }],
+        };
+
+        assert_eq!(
+            resolve_task_feature_id(&features, Some(&roadmap), Some("F1: Pengurusan Akaun Perniagaan"), None, None),
+            Some("f1-id".into())
+        );
+        assert_eq!(
+            resolve_task_feature_id(&features, Some(&roadmap), Some("F2"), None, None),
+            Some("f2-id".into())
+        );
+        assert_eq!(
+            resolve_task_feature_id(&features, Some(&roadmap), None, Some("Enjin SST"), None),
+            Some("f2-id".into())
+        );
+        assert_eq!(
+            resolve_task_feature_id(
+                &features,
+                Some(&roadmap),
+                None,
+                None,
+                Some("[Skema Penyewa] Rujukan F1. Cipta jadual.")
+            ),
+            Some("f1-id".into())
+        );
+    }
 }

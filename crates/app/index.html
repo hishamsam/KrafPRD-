@@ -23,20 +23,239 @@
     <link data-trunk rel="rust" data-wasm-opt="0" />
     <script type="module">
       import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: "base",
-        securityLevel: "loose",
-        fontFamily: "Figtree, ui-sans-serif, system-ui, sans-serif",
-        themeVariables: { primaryColor: "#eef2ff", primaryBorderColor: "#254edb", lineColor: "#64748b" },
-      });
+      let renderSeq = 0;
+      let lastTheme = "";
+      function configureMermaid(themeName) {
+        if (lastTheme === themeName) return;
+        lastTheme = themeName;
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: themeName === "dark" ? "dark" : "base",
+          securityLevel: "loose",
+          fontFamily: "Figtree, ui-sans-serif, system-ui, sans-serif",
+          themeVariables:
+            themeName === "dark"
+              ? {
+                  primaryColor: "#17203a",
+                  primaryBorderColor: "#5b7cfa",
+                  primaryTextColor: "#e9eef7",
+                  lineColor: "#9aa7ba",
+                  textColor: "#e9eef7",
+                }
+              : {
+                  primaryColor: "#eef2ff",
+                  primaryBorderColor: "#254edb",
+                  primaryTextColor: "#101828",
+                  lineColor: "#64748b",
+                  textColor: "#101828",
+                },
+        });
+      }
+      let mermaidEscBound = false;
+      function labelsForLang() {
+        const en = document.documentElement.lang === "en";
+        return {
+          badge: en ? "Diagram" : "Rajah",
+          fit: "Fit",
+          zoomIn: en ? "Zoom in" : "Besarkan",
+          zoomOut: en ? "Zoom out" : "Kecilkan",
+          fsOpen: en ? "Fullscreen" : "Skrin Penuh",
+          fsClose: en ? "Exit (Esc)" : "Tutup (Esc)",
+        };
+      }
+      function svgDimensions(svg) {
+        const vb = svg.viewBox && svg.viewBox.baseVal;
+        if (vb && vb.width > 0 && vb.height > 0) {
+          return { w: vb.width, h: vb.height };
+        }
+        const w = parseFloat(svg.getAttribute("width") || "0") || 800;
+        const h = parseFloat(svg.getAttribute("height") || "0") || 450;
+        return { w, h };
+      }
+      function applyFrameLayout(frame) {
+        const pre = frame.querySelector("pre.mermaid");
+        const viewport = frame.querySelector(".mermaid-viewport");
+        const svg = pre ? pre.querySelector("svg") : null;
+        const zoomBadge = frame.querySelector(".mermaid-zoom");
+        const fitBtn = frame.querySelector('[data-act="fit"]');
+        const fsBtn = frame.querySelector('[data-act="fs"]');
+        const labels = labelsForLang();
+        const isFs = frame.classList.contains("is-fullscreen");
+        if (fsBtn) {
+          fsBtn.textContent = isFs ? labels.fsClose : labels.fsOpen;
+        }
+        if (!svg || !viewport) return;
+        const mode = frame.dataset.mode || "fit";
+        const scale = parseFloat(frame.dataset.scale || "1") || 1;
+        if (fitBtn) fitBtn.classList.toggle("active", mode === "fit");
+        if (zoomBadge) {
+          zoomBadge.textContent = mode === "fit" ? labels.fit : `${Math.round(scale * 100)}%`;
+        }
+        if (mode === "fit") {
+          viewport.classList.remove("is-zoomed");
+          if (isFs) {
+            const { w, h } = svgDimensions(svg);
+            const maxW = Math.max(viewport.clientWidth - 40, 320);
+            const maxH = Math.max(viewport.clientHeight - 40, 240);
+            const targetW = Math.min(maxW, Math.round(maxH * (w / Math.max(h, 1))));
+            svg.style.width = `${targetW}px`;
+            svg.style.maxWidth = "100%";
+            svg.style.maxHeight = `${maxH}px`;
+            svg.style.height = "auto";
+          } else {
+            svg.style.width = "100%";
+            svg.style.maxWidth = "100%";
+            svg.style.maxHeight = "none";
+            svg.style.height = "auto";
+          }
+          viewport.scrollLeft = 0;
+          viewport.scrollTop = 0;
+        } else {
+          viewport.classList.add("is-zoomed");
+          const baseW = Math.max(viewport.clientWidth - 28, 360);
+          svg.style.maxWidth = "none";
+          svg.style.maxHeight = "none";
+          svg.style.width = `${Math.round(baseW * scale)}px`;
+          svg.style.height = "auto";
+        }
+      }
+      function setFullscreen(frame, enabled) {
+        frame.classList.toggle("is-fullscreen", enabled);
+        const anyFs = document.querySelector(".mermaid-frame.is-fullscreen");
+        document.body.style.overflow = anyFs ? "hidden" : "";
+        requestAnimationFrame(() => applyFrameLayout(frame));
+      }
+      function ensureMermaidFrame(node) {
+        if (node.closest(".mermaid-frame")) {
+          const existing = node.closest(".mermaid-frame");
+          applyFrameLayout(existing);
+          return existing;
+        }
+        const labels = labelsForLang();
+        const frame = document.createElement("div");
+        frame.className = "mermaid-frame";
+        frame.dataset.mode = "fit";
+        frame.dataset.scale = "1";
+
+        const bar = document.createElement("div");
+        bar.className = "mermaid-toolbar";
+        bar.innerHTML = `
+          <span class="mermaid-badge">${labels.badge}</span>
+          <div class="mermaid-controls">
+            <button type="button" class="mermaid-btn" data-act="out" title="${labels.zoomOut}" aria-label="${labels.zoomOut}">−</button>
+            <span class="mermaid-zoom">${labels.fit}</span>
+            <button type="button" class="mermaid-btn" data-act="in" title="${labels.zoomIn}" aria-label="${labels.zoomIn}">+</button>
+            <button type="button" class="mermaid-btn active" data-act="fit">${labels.fit}</button>
+            <button type="button" class="mermaid-btn" data-act="fs">${labels.fsOpen}</button>
+          </div>
+        `;
+
+        const viewport = document.createElement("div");
+        viewport.className = "mermaid-viewport";
+        node.parentNode.insertBefore(frame, node);
+        frame.appendChild(bar);
+        frame.appendChild(viewport);
+        viewport.appendChild(node);
+
+        const stepZoom = (delta) => {
+          const curMode = frame.dataset.mode || "fit";
+          const curScale = curMode === "fit" ? 1 : (parseFloat(frame.dataset.scale || "1") || 1);
+          const next = Math.min(4, Math.max(0.5, Math.round((curScale + delta) * 100) / 100));
+          frame.dataset.mode = "zoom";
+          frame.dataset.scale = String(next);
+          applyFrameLayout(frame);
+        };
+
+        bar.addEventListener("click", (ev) => {
+          const btn = ev.target.closest("[data-act]");
+          if (!btn) return;
+          const act = btn.dataset.act;
+          if (act === "in") stepZoom(0.25);
+          else if (act === "out") stepZoom(-0.25);
+          else if (act === "fit") {
+            frame.dataset.mode = "fit";
+            frame.dataset.scale = "1";
+            applyFrameLayout(frame);
+          } else if (act === "fs") {
+            setFullscreen(frame, !frame.classList.contains("is-fullscreen"));
+          }
+        });
+
+        viewport.addEventListener("wheel", (ev) => {
+          if (ev.ctrlKey || ev.metaKey || frame.classList.contains("is-fullscreen")) {
+            ev.preventDefault();
+            stepZoom(ev.deltaY < 0 ? 0.2 : -0.2);
+          }
+        }, { passive: false });
+
+        let dragging = false;
+        let startX = 0, startY = 0, scrollX = 0, scrollY = 0;
+        viewport.addEventListener("mousedown", (ev) => {
+          if (frame.dataset.mode !== "zoom" || ev.button !== 0) return;
+          dragging = true;
+          startX = ev.clientX;
+          startY = ev.clientY;
+          scrollX = viewport.scrollLeft;
+          scrollY = viewport.scrollTop;
+          viewport.classList.add("is-grabbing");
+        });
+        window.addEventListener("mousemove", (ev) => {
+          if (!dragging) return;
+          viewport.scrollLeft = scrollX - (ev.clientX - startX);
+          viewport.scrollTop = scrollY - (ev.clientY - startY);
+        });
+        window.addEventListener("mouseup", () => {
+          if (!dragging) return;
+          dragging = false;
+          viewport.classList.remove("is-grabbing");
+        });
+
+        if (!mermaidEscBound) {
+          mermaidEscBound = true;
+          document.addEventListener("keydown", (ev) => {
+            if (ev.key !== "Escape") return;
+            const openFrames = document.querySelectorAll(".mermaid-frame.is-fullscreen");
+            openFrames.forEach((f) => setFullscreen(f, false));
+          });
+        }
+
+        applyFrameLayout(frame);
+        return frame;
+      }
       window.__speckrafRenderMermaid = async () => {
-        const nodes = Array.from(document.querySelectorAll("pre.mermaid:not([data-processed])"));
-        if (!nodes.length) return;
-        try {
-          await mermaid.run({ nodes });
-        } catch (err) {
-          console.warn("mermaid render failed", err);
+        const themeName =
+          document.documentElement.getAttribute("data-theme") === "dark"
+            ? "dark"
+            : "light";
+        configureMermaid(themeName);
+        const nodes = Array.from(document.querySelectorAll("pre.mermaid"));
+        for (const node of nodes) {
+          if (
+            node.dataset.processed === "true" &&
+            node.dataset.renderedTheme === themeName
+          ) {
+            continue;
+          }
+          const source = (node.dataset.source ?? node.textContent ?? "").trim();
+          if (!source) continue;
+          node.dataset.source = source;
+          const id = `sk-mermaid-${++renderSeq}`;
+          try {
+            const { svg } = await mermaid.render(id, source);
+            node.innerHTML = svg;
+            node.dataset.processed = "true";
+            node.dataset.renderedTheme = themeName;
+            node.classList.remove("mermaid-error");
+            ensureMermaidFrame(node);
+          } catch {
+            // Clean up any temporary error container Mermaid appended to body.
+            const stray = document.getElementById(`d${id}`);
+            if (stray) stray.remove();
+            node.textContent = source;
+            node.classList.add("mermaid-error");
+            node.dataset.processed = "true";
+            node.dataset.renderedTheme = themeName;
+          }
         }
       };
       window.__speckrafScrollToBottom = (el) => {

@@ -9,12 +9,40 @@ use crate::store::use_store;
 use crate::types::*;
 use crate::utils::*;
 
-// (key, ms label, en label)
-const LAYERS: [(&str, &str, &str); 4] = [
-    ("frontend", "Frontend", "Frontend"),
-    ("backend", "Backend", "Backend"),
-    ("database", "Pangkalan Data", "Database"),
-    ("deployment", "Deployment", "Deployment"),
+// (key, icon, ms label, en label, ms desc, en desc)
+const LAYERS: [(&str, &'static str, &str, &str, &str, &str); 4] = [
+    (
+        "frontend",
+        "layout",
+        "Frontend",
+        "Frontend",
+        "Antaramuka pengguna, penghalaan & pengalaman interaktif",
+        "UI framework, routing & client state",
+    ),
+    (
+        "backend",
+        "server",
+        "Backend",
+        "Backend",
+        "API, logik perniagaan, pengesahan & kerja latar",
+        "REST/RPC API, business rules, auth & jobs",
+    ),
+    (
+        "database",
+        "database",
+        "Pangkalan Data",
+        "Database",
+        "Storan berstruktur, transaksi ACID, indeks & carian",
+        "Primary storage, relational integrity & queries",
+    ),
+    (
+        "deployment",
+        "cloud",
+        "Deployment",
+        "Deployment",
+        "Pengehosan produksi, CI/CD & kebolehskalaan",
+        "Cloud hosting, containers & runtime platform",
+    ),
 ];
 
 fn options_for(key: &str) -> &'static [&'static str] {
@@ -78,6 +106,20 @@ fn options_for(key: &str) -> &'static [&'static str] {
     }
 }
 
+fn clean_tech_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("ai-pilih")
+        || trimmed.eq_ignore_ascii_case("null")
+        || trimmed.eq_ignore_ascii_case("undefined")
+        || trimmed.eq_ignore_ascii_case("n/a")
+    {
+        String::new()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 #[component]
 pub fn TechStep() -> impl IntoView {
     let store = use_store();
@@ -86,7 +128,13 @@ pub fn TechStep() -> impl IntoView {
     let lang = ctx.lang;
     let plan_id = ctx.plan_id.clone();
 
-    let stack = RwSignal::new(payload.get_untracked().plan.tech_stack);
+    let mut initial_stack = payload.get_untracked().plan.tech_stack;
+    initial_stack.frontend = clean_tech_value(&initial_stack.frontend);
+    initial_stack.backend = clean_tech_value(&initial_stack.backend);
+    initial_stack.database = clean_tech_value(&initial_stack.database);
+    initial_stack.deployment = clean_tech_value(&initial_stack.deployment);
+
+    let stack = RwSignal::new(initial_stack);
     let recommending = RwSignal::new(false);
     let saving = RwSignal::new(false);
     let rationale = RwSignal::new(Option::<String>::None);
@@ -96,6 +144,9 @@ pub fn TechStep() -> impl IntoView {
     let recommend = {
         let plan_id = plan_id.clone();
         move |_| {
+            if recommending.get_untracked() || !store.ensure_llm_ready() {
+                return;
+            }
             let plan_id = plan_id.clone();
             let byom = store.byom.get_untracked();
             recommending.set(true);
@@ -104,10 +155,10 @@ pub fn TechStep() -> impl IntoView {
                 match crate::api::recommend_tech(&plan_id, &byom).await {
                     Ok(result) => {
                         stack.set(TechStack {
-                            frontend: result.frontend,
-                            backend: result.backend,
-                            database: result.database,
-                            deployment: result.deployment,
+                            frontend: clean_tech_value(&result.frontend),
+                            backend: clean_tech_value(&result.backend),
+                            database: clean_tech_value(&result.database),
+                            deployment: clean_tech_value(&result.deployment),
                         });
                         rationale.set(Some(result.rationale));
                     }
@@ -127,14 +178,14 @@ pub fn TechStep() -> impl IntoView {
             stack.deployment,
         ]
         .iter()
-        .filter(|value| !value.is_empty() && *value != "ai-pilih")
+        .filter(|value| !clean_tech_value(value).is_empty())
         .count()
     });
 
     let layer_views = move || {
         LAYERS
             .into_iter()
-            .map(|(key, ms, en)| {
+            .map(|(key, icon_name, ms, en, ms_desc, en_desc)| {
                 let key_owned = key.to_string();
                 let value = Memo::new(move |_| {
                     let stack = stack.get();
@@ -155,11 +206,14 @@ pub fn TechStep() -> impl IntoView {
                         _ => stack.deployment = value.clone(),
                     });
                 });
-                let label_text = lang.get_untracked().pick(ms, en).to_string();
+                let label_text = Signal::derive(move || lang.get().pick(ms, en).to_string());
+                let desc_text = Signal::derive(move || lang.get().pick(ms_desc, en_desc).to_string());
                 let choices: Vec<String> = options_for(key).iter().map(|s| s.to_string()).collect();
                 view! {
-                    <TechCombobox
+                    <TechLayerCard
+                        icon=icon_name
                         label=label_text
+                        description=desc_text
                         value=value
                         options=choices
                         on_select=on_select
@@ -173,7 +227,12 @@ pub fn TechStep() -> impl IntoView {
         let ctx = ctx.clone();
         move |_| {
             saving.set(true);
-            save_and_goto(&ctx, json!({ "techStack": stack.get_untracked() }), 4);
+            let next_step = payload.get_untracked().plan.step.max(4);
+            save_and_goto(
+                &ctx,
+                json!({ "techStack": stack.get_untracked(), "step": next_step }),
+                4,
+            );
         }
     };
 
@@ -184,69 +243,123 @@ pub fn TechStep() -> impl IntoView {
         )
     };
 
+    let summary_pills = move || {
+        let current = stack.get();
+        LAYERS
+            .into_iter()
+            .map(|(key, icon_name, ms, en, _, _)| {
+                let val = clean_tech_value(match key {
+                    "frontend" => current.frontend.as_str(),
+                    "backend" => current.backend.as_str(),
+                    "database" => current.database.as_str(),
+                    _ => current.deployment.as_str(),
+                });
+                let unset = val.is_empty();
+                view! {
+                    <div class=if unset { "stack-chip unset" } else { "stack-chip" }>
+                        <Icon name=icon_name size=14/>
+                        <span class="stack-chip-layer">{move || lang.get().pick(ms, en)}</span>
+                        <strong>{if unset { strings(lang.get()).tech_ai_auto.to_string() } else { val }}</strong>
+                    </div>
+                }
+            })
+            .collect_view()
+    };
+
     view! {
         <div class="step-page">
-            <SectionHeader
-                title=Signal::derive(move || strings(lang.get()).tech_title.to_string())
-                subtitle=Signal::derive(move || strings(lang.get()).tech_subtitle.to_string())
-            />
+            <div class="step-header-row">
+                <SectionHeader
+                    title=Signal::derive(move || strings(lang.get()).tech_title.to_string())
+                    subtitle=Signal::derive(move || strings(lang.get()).tech_subtitle.to_string())
+                />
+                <span class="badge">{progress}</span>
+            </div>
 
             <div class="mode-grid">
                 <button
                     class=move || if mode_ai.get() { "mode-card active" } else { "mode-card" }
                     on:click=move |_| mode_ai.set(true)
                 >
-                    <Icon name="sparkles"/>
-                    <strong>{move || strings(lang.get()).tech_ai_title}</strong>
-                    <span class="muted small">{move || strings(lang.get()).tech_ai_desc}</span>
+                    <span class="mode-icon"><Icon name="sparkles"/></span>
+                    <div class="mode-copy">
+                        <strong>{move || strings(lang.get()).tech_ai_title}</strong>
+                        <span class="muted small">{move || strings(lang.get()).tech_ai_desc}</span>
+                    </div>
                 </button>
                 <button
                     class=move || if mode_ai.get() { "mode-card" } else { "mode-card active" }
                     on:click=move |_| mode_ai.set(false)
                 >
-                    <Icon name="settings"/>
-                    <strong>{move || strings(lang.get()).tech_manual_title}</strong>
-                    <span class="muted small">{move || strings(lang.get()).tech_manual_desc}</span>
+                    <span class="mode-icon"><Icon name="settings"/></span>
+                    <div class="mode-copy">
+                        <strong>{move || strings(lang.get()).tech_manual_title}</strong>
+                        <span class="muted small">{move || strings(lang.get()).tech_manual_desc}</span>
+                    </div>
                 </button>
             </div>
 
             <Show when=move || mode_ai.get()>
-                <button class="btn primary" on:click={
-                    let recommend = recommend.clone();
-                    move |ev| recommend(ev)
-                } disabled=move || recommending.get()>
-                    <Icon name="sparkles"/>
-                    {move || if recommending.get() {
-                        strings(lang.get()).tech_recommending.to_string()
-                    } else {
-                        strings(lang.get()).tech_recommend.to_string()
-                    }}
-                </button>
-                {move || rationale.get().map(|text| view! {
-                    <p class="rationale"><Icon name="sparkles" size=16/>" "{text}</p>
-                })}
+                <div class="tech-ai-panel">
+                    <div class="tech-ai-head">
+                        <div class="tech-ai-copy">
+                            <strong>{move || strings(lang.get()).tech_rationale_title}</strong>
+                            <p class="muted small">{move || strings(lang.get()).tech_ai_hint}</p>
+                        </div>
+                        <button
+                            class="btn primary"
+                            on:click={
+                                let recommend = recommend.clone();
+                                move |ev| recommend(ev)
+                            }
+                            disabled=move || recommending.get()
+                        >
+                            {move || if recommending.get() {
+                                view! { <span class="spinner sm"></span> }.into_any()
+                            } else {
+                                view! { <Icon name="sparkles"/> }.into_any()
+                            }}
+                            {move || if recommending.get() {
+                                strings(lang.get()).tech_recommending.to_string()
+                            } else {
+                                strings(lang.get()).tech_recommend.to_string()
+                            }}
+                        </button>
+                    </div>
+                    {move || rationale.get().map(|text| view! {
+                        <div class="rationale">
+                            <Icon name="sparkles" size=16/>
+                            <div>
+                                <strong>{move || strings(lang.get()).tech_rationale_title}</strong>
+                                <p>{text}</p>
+                            </div>
+                        </div>
+                    })}
+                </div>
             </Show>
 
             {move || error.get().map(|message| view! {
                 <p class="alert error"><Icon name="alert"/>" "{message}</p>
             })}
 
-            <div class="layer-grid">{layer_views}</div>
+            <div class="stack-summary">{summary_pills}</div>
 
-            <p class="muted small">{progress}</p>
+            <div class="layer-grid">{layer_views}</div>
 
             <StepperFooter
                 next_label=Signal::derive(move || strings(lang.get()).tech_next.to_string())
                 on_next=Callback::new(on_next)
-                busy=Signal::derive(move || recommending.get())
+                busy=Signal::derive(move || recommending.get() || saving.get())
             />
         </div>
     }
 }
 
 #[component]
-fn TechCombobox(
-    #[prop(into)] label: String,
+fn TechLayerCard(
+    icon: &'static str,
+    #[prop(into)] label: Signal<String>,
+    #[prop(into)] description: Signal<String>,
     #[prop(into)] value: Memo<String>,
     #[prop(into)] options: Vec<String>,
     #[prop(into)] on_select: Callback<String>,
@@ -255,12 +368,15 @@ fn TechCombobox(
     let lang = store.lang;
     let open = RwSignal::new(false);
     let query = RwSignal::new(String::new());
+    let quick_picks: Vec<String> = options.iter().take(3).cloned().collect();
 
     let choose = move |option: String| {
         on_select.run(option);
         query.set(String::new());
         open.set(false);
     };
+
+    let display_value = move || clean_tech_value(&value.get());
 
     let menu = move || {
         if !open.get() {
@@ -290,7 +406,11 @@ fn TechCombobox(
                 };
                 view! {
                     <li>
-                        <button class=class on:click=move |_| choose(option_for_click.clone())>
+                        <button
+                            class=class
+                            on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                            on:click=move |_| choose(option_for_click.clone())
+                        >
                             {option}
                         </button>
                     </li>
@@ -303,7 +423,11 @@ fn TechCombobox(
             let custom_for_click = custom.clone();
             view! {
                 <li>
-                    <button class="combobox-option custom" on:click=move |_| choose(custom_for_click.clone())>
+                    <button
+                        class="combobox-option custom"
+                        on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                        on:click=move |_| choose(custom_for_click.clone())
+                    >
                         {format!("+ {custom}")}
                     </button>
                 </li>
@@ -323,26 +447,69 @@ fn TechCombobox(
     };
 
     view! {
-        <div class="combobox">
-            <label class="field">
-                <span>{label}</span>
+        <div class="layer-card">
+            <div class="layer-card-head">
+                <span class="layer-icon"><Icon name=icon size=18/></span>
+                <div class="layer-meta">
+                    <strong>{move || label.get()}</strong>
+                    <span class="muted small">{move || description.get()}</span>
+                </div>
+                {move || (!display_value().is_empty()).then(|| view! {
+                    <button
+                        class="icon-btn sm"
+                        title=move || strings(lang.get()).tech_clear
+                        on:click=move |_| on_select.run("ai-pilih".to_string())
+                    >
+                        <Icon name="x" size=13/>
+                    </button>
+                })}
+            </div>
+
+            <div class="combobox">
                 <div class="combobox-control">
                     <input
                         class="combobox-input"
+                        type="text"
+                        autocomplete="off"
                         placeholder=move || strings(lang.get()).tech_search
-                        prop:value=move || if open.get() { query.get() } else { value.get() }
+                        prop:value=move || if open.get() { query.get() } else { display_value() }
                         on:focus=move |_| open.set(true)
+                        on:blur=move |_| open.set(false)
+                        on:keydown=move |ev: web_sys::KeyboardEvent| {
+                            if ev.key() == "Escape" {
+                                open.set(false);
+                            }
+                        }
                         on:input=move |ev| {
                             query.set(target_value(&ev));
                             open.set(true);
                         }
                     />
-                    <button class="icon-btn sm" on:click=move |_| open.update(|flag| *flag = !*flag)>
+                    <button
+                        class="icon-btn sm"
+                        on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                        on:click=move |_| open.update(|flag| *flag = !*flag)
+                    >
                         <Icon name="chevron-down" size=14/>
                     </button>
                 </div>
-            </label>
-            {menu}
+                {menu}
+            </div>
+
+            <div class="quick-picks">
+                {quick_picks.into_iter().map(|pick| {
+                    let pick_click = pick.clone();
+                    let pick_active = pick.clone();
+                    view! {
+                        <button
+                            class=move || if value.get() == pick_active { "quick-chip active" } else { "quick-chip" }
+                            on:click=move |_| on_select.run(pick_click.clone())
+                        >
+                            {pick}
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
         </div>
     }
 }

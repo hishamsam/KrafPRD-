@@ -84,14 +84,7 @@ pub fn PlanWizard() -> impl IntoView {
         requested_step.set(step);
     });
 
-    let plan_lang = Signal::derive(move || {
-        let payload = payload.get();
-        if payload.plan.id.is_empty() {
-            store.lang.get()
-        } else {
-            Lang::from_str(&payload.plan.language)
-        }
-    });
+    let plan_lang = Signal::derive(move || store.lang.get());
 
     let goto = {
         let navigate = navigate.clone();
@@ -115,22 +108,24 @@ pub fn PlanWizard() -> impl IntoView {
 
     let max_step = Memo::new(move |_| {
         let payload = payload.get();
-        let persisted = if !payload.tasks.is_empty() {
-            5
-        } else if payload
-            .plan
-            .generated_prd
-            .as_deref()
-            .map(|prd| !prd.trim().is_empty())
-            .unwrap_or(false)
+        let persisted = if !payload.tasks.is_empty()
+            || payload
+                .plan
+                .generated_prd
+                .as_deref()
+                .map(|prd| !prd.trim().is_empty())
+                .unwrap_or(false)
         {
-            5
+            6
         } else if payload.plan.roadmap.is_some() {
             4
         } else {
             3
         };
-        persisted.max(requested_step.get())
+        persisted
+            .max(payload.plan.step.max(3) as usize)
+            .min(6)
+            .max(requested_step.get())
     });
 
     let current = Memo::new(move |_| requested_step.get().clamp(2, 5));
@@ -182,9 +177,14 @@ pub fn StepperFooter(
 
     let back = {
         let goto = ctx.goto;
+        let navigate = use_navigate();
         move |_| {
             let current = query_step().unwrap_or(2);
-            goto.run(current.saturating_sub(1).max(2));
+            if current <= 2 {
+                navigate("/", Default::default());
+            } else {
+                goto.run(current.saturating_sub(1).max(2));
+            }
         }
     };
 

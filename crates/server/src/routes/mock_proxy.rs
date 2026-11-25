@@ -16,6 +16,18 @@ use axum::Router;
 
 use crate::routes::AppState;
 
+use std::sync::OnceLock;
+
+fn proxy_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .tcp_nodelay(true)
+            .build()
+            .expect("failed to build proxy HTTP client")
+    })
+}
+
 pub fn router() -> Router<AppState> {
     Router::new().route("/mock/{*rest}", any(forward))
 }
@@ -25,7 +37,11 @@ async fn forward(State(state): State<AppState>, request: Request) -> Response {
         return (StatusCode::NOT_FOUND, "mock upstream disabled").into_response();
     };
     let upstream = upstream.trim_end_matches('/').to_string();
-    let path = request.uri().path().replacen("/api/mock", "", 1);
+    let raw_path = request.uri().path();
+    let path = raw_path
+        .strip_prefix("/api/mock")
+        .or_else(|| raw_path.strip_prefix("/mock"))
+        .unwrap_or(raw_path);
     let query = request
         .uri()
         .query()
@@ -52,8 +68,7 @@ async fn forward(State(state): State<AppState>, request: Request) -> Response {
         .await
         .unwrap_or_default();
 
-    let client = reqwest::Client::new();
-    let upstream_response = match client
+    let upstream_response = match proxy_client()
         .request(method, &url)
         .headers(headers)
         .body(body)

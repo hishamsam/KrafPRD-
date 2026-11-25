@@ -140,7 +140,7 @@ pub fn HomePage() -> impl IntoView {
                         plan.title.clone()
                     };
                     let preview: String = plan.idea.chars().take(110).collect();
-                    let status = status_label(lang.get_untracked(), &plan.status);
+                    let status_raw = plan.status.clone();
                     let updated = format_date(&plan.updated_at);
                     view! {
                         <li>
@@ -151,7 +151,7 @@ pub fn HomePage() -> impl IntoView {
                                 <strong>{title}</strong>
                                 <small class="muted">{preview}</small>
                                 <span class="recent-meta">
-                                    <span class="badge">{status}</span>
+                                    <span class="badge">{move || status_label(lang.get(), &status_raw)}</span>
                                     <span class="muted small">{updated}</span>
                                 </span>
                             </button>
@@ -238,10 +238,13 @@ pub fn HomePage() -> impl IntoView {
                     class=move || if store.byom.get().is_configured() { "byom-banner ok" } else { "byom-banner" }
                     on:click=move |_| store.drawer_open.set(true)
                 >
-                    <Icon name="key"/>
+                    <span class="byom-key-tile"><Icon name="key"/></span>
                     <span class="byom-banner-text">
-                        <strong>{move || strings(lang.get()).home_byom_ready}</strong>
-                        <span>{move || store.active_display_name()}</span>
+                        <strong>
+                            <span class=move || if store.byom.get().is_configured() { "byom-status-dot ok" } else { "byom-status-dot" }></span>
+                            {move || strings(lang.get()).home_byom_ready}
+                        </strong>
+                        <span class="byom-model-val">{move || store.active_display_name()}</span>
                     </span>
                     <span class="byom-banner-cta">{move || strings(lang.get()).home_configure_btn}</span>
                 </button>
@@ -255,12 +258,13 @@ pub fn HomePage() -> impl IntoView {
                 <h2 class="section-title">{move || strings(lang.get()).home_starters_title}</h2>
                 <div class="starter-grid">
                     {STARTERS.into_iter().map(|starter| {
-                        let text = lang.get_untracked().pick(starter.ms_idea, starter.en_idea).to_string();
-                        let label = lang.get_untracked().pick(starter.ms_label, starter.en_label).to_string();
                         view! {
-                            <button class="starter-card" on:click=move |_| idea.set(text.clone())>
+                            <button
+                                class="starter-card"
+                                on:click=move |_| idea.set(lang.get_untracked().pick(starter.ms_idea, starter.en_idea).to_string())
+                            >
                                 <Icon name="sparkles"/>
-                                <strong>{label}</strong>
+                                <strong>{move || lang.get().pick(starter.ms_label, starter.en_label)}</strong>
                             </button>
                         }
                     }).collect_view()}

@@ -58,7 +58,7 @@ pub fn providers() -> Vec<ProviderPreset> {
     vec![
         ProviderPreset {
             id: "openai",
-            name: "[OI] (ChatGPT)",
+            name: "OpenAI (ChatGPT)",
             protocol: Protocol::Openai,
             base_url: "https://api.openai.com/v1",
             requires_key: true,
@@ -82,10 +82,10 @@ pub fn providers() -> Vec<ProviderPreset> {
             key_placeholder: "sk-ant-...",
             docs_url: "https://console.anthropic.com/settings/keys",
             models: vec![
-                model("", "", "flagship"),
-                model("", "", "flagship"),
-                model("", "", "flagship"),
-                model("", "", "fast"),
+                model("claude-sonnet-4-5", "Claude Sonnet 4.5", "flagship"),
+                model("claude-opus-4-1", "Claude Opus 4.1", "flagship"),
+                model("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", "flagship"),
+                model("claude-3-5-haiku-latest", "Claude 3.5 Haiku", "fast"),
             ],
         },
         ProviderPreset {
@@ -124,7 +124,11 @@ pub fn providers() -> Vec<ProviderPreset> {
             key_placeholder: "sk-or-v1-...",
             docs_url: "https://openrouter.ai/keys",
             models: vec![
-                model("anthropic/", "the model 4.5 (via OR)", "flagship"),
+                model(
+                    "anthropic/claude-sonnet-4.5",
+                    "Claude Sonnet 4.5 (via OR)",
+                    "flagship",
+                ),
                 model("openai/gpt-4o", "GPT-4o (via OR)", "flagship"),
                 model(
                     "deepseek/deepseek-chat-v3-0324",
@@ -201,7 +205,7 @@ pub fn providers() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             id: "custom",
-            name: "Custom [OI]-Compatible",
+            name: "Custom OpenAI-Compatible",
             protocol: Protocol::Openai,
             base_url: "http://localhost:8000/v1",
             requires_key: false,
