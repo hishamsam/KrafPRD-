@@ -1763,28 +1763,25 @@ async fn agent_handoff(
             if en {
                 "### Context7 Check & Auto-Setup (If Not Yet Installed in Agent)".to_string()
             } else {
-                "### Semakan & Pemasangan Context7 (Jika Belum Terpasang di Ejen)".to_string()
+                "### Semakan & Pemasangan Automatik Context7 (Jika Belum Terpasang di Ejen)".to_string()
             },
             if en {
-                "First check whether `context7` tools (`resolve-library-id`, `query-docs`) are available in your active agent environment. If NOT installed yet, install or configure `@upstash/context7-mcp` before writing code:".to_string()
+                "First check whether `context7` MCP tools (`resolve-library-id`, `query-docs`) are available in your active agent environment. If NOT installed yet, run the official Context7 auto-setup command for your client (`--antigravity`, `--claude`, `--cursor`, `--vscode`, `--codex`, `--opencode`, `--gemini`, `--copilot`, `--devin`, requires Node.js 22.13+):".to_string()
             } else {
-                "Semak dahulu sama ada alat `context7` (`resolve-library-id`, `query-docs`) sudah tersedia dalam persekitaran ejen anda. Jika BELUM terpasang, pasang atau konfigurasikan `@upstash/context7-mcp` terlebih dahulu sebelum menulis kod:".to_string()
+                "Semak dahulu sama ada alat MCP `context7` (`resolve-library-id`, `query-docs`) sudah tersedia dalam persekitaran ejen anda. Jika BELUM terpasang, jalankan arahan pemasangan automatik rasmi Context7 mengikut klien anda (`--antigravity`, `--claude`, `--cursor`, `--vscode`, `--codex`, `--opencode`, `--gemini`, `--copilot`, `--devin`, memerlukan Node.js 22.13+):".to_string()
             },
-            "- Claude Code: `claude mcp add context7 -- npx -y @upstash/context7-mcp`".to_string(),
-            "- Codex CLI: `codex mcp add context7 -- npx -y @upstash/context7-mcp`".to_string(),
-            "- Gemini CLI: `gemini mcp add context7 npx -y @upstash/context7-mcp`".to_string(),
-            "- OpenCode (`opencode.json`): `\"context7\": { \"type\": \"local\", \"command\": [\"npx\", \"-y\", \"@upstash/context7-mcp\"] }`".to_string(),
-            "- Cursor / Universal MCP (`.cursor/mcp.json` or `.mcp.json`):".to_string(),
+            "- Recommended (`ctx7` OAuth + Skill, replace `<client>` with your client flag): `npx ctx7@latest setup --<client> --mcp --oauth --yes`".to_string(),
+            "- Streamable HTTP MCP URL (`mcp.json` / `mcp_config.json`):".to_string(),
             "```json".to_string(),
             "{".to_string(),
             "  \"mcpServers\": {".to_string(),
             "    \"context7\": {".to_string(),
-            "      \"command\": \"npx\",".to_string(),
-            "      \"args\": [\"-y\", \"@upstash/context7-mcp\"]".to_string(),
+            "      \"serverUrl\": \"https://mcp.context7.com/mcp/oauth\"".to_string(),
             "    }".to_string(),
             "  }".to_string(),
             "}".to_string(),
             "```".to_string(),
+            "- Local stdio fallback (`@upstash/context7-mcp`, if OAuth HTTP MCP is unsupported): `npx -y @upstash/context7-mcp`".to_string(),
             String::new(),
         ];
         lines.shrink_to_fit();
