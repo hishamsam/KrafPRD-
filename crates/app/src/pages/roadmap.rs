@@ -113,7 +113,7 @@ pub fn RoadmapStep() -> impl IntoView {
                 return;
             }
             let plan_id = plan_id.clone();
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             generating.set(true);
             loading.set(true);
             error.set(None);
@@ -374,9 +374,7 @@ pub fn RoadmapStep() -> impl IntoView {
                 </div>
             </div>
 
-            {move || error.get().map(|message| view! {
-                <p class="alert error"><Icon name="alert"/>" "{message}</p>
-            })}
+            {move || error.get().map(|message| view! { <ErrorAlert message=message/> })}
 
             {body}
 
@@ -421,7 +419,8 @@ fn tree_view(draft: RwSignal<Vec<DraftFeature>>, lang: Signal<Lang>) -> impl Int
                                             });
                                         }
                                     />
-                                    <input
+                                    <textarea
+                                        rows="2"
                                         class="inline-input subtle"
                                         prop:value=sub.summary.clone()
                                         placeholder=move || strings(lang.get()).rm_sub_summary_placeholder
@@ -472,7 +471,8 @@ fn tree_view(draft: RwSignal<Vec<DraftFeature>>, lang: Signal<Lang>) -> impl Int
                                         });
                                     }
                                 />
-                                <input
+                                <textarea
+                                    rows="2"
                                     class="inline-input"
                                     prop:value=feature.summary.clone()
                                     placeholder=move || strings(lang.get()).rm_feature_summary_placeholder

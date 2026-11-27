@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /**
- * SpecKraf E2E — full bilingual BYOM workflow against the Rust server.
+ * KrafPRD E2E — full bilingual BYOM workflow against the Rust server.
  *
  * The model provider is a local mock (`scripts/mock_llm.py`) reached through the
  * server's development proxy (`/api/mock/v1`), so these tests never need a real
@@ -23,7 +23,7 @@ async function seedByom(page: Page, baseURL = "http://127.0.0.1:8799") {
   await page.goto("/");
   await page.evaluate(
     ([key, value]) => localStorage.setItem(key, value),
-    ["speckraf_byom_v1", JSON.stringify({ ...MOCK_BYOM, baseUrl: `${baseURL}/api/mock/v1` })],
+    ["krafprd_byom_v1", JSON.stringify({ ...MOCK_BYOM, baseUrl: `${baseURL}/api/mock/v1` })],
   );
   await page.reload();
 }
@@ -34,7 +34,19 @@ async function createPlan(page: Page, idea: string) {
   await page.waitForURL(/\/plans\/[0-9a-f-]+\?step=2/, { timeout: 30_000 });
 }
 
-test.describe("SpecKraf E2E — Rust server + Leptos client", () => {
+async function seedUnreachableByom(page: Page) {
+  await page.goto("/");
+  await page.evaluate(
+    ([key, value]) => localStorage.setItem(key, value),
+    [
+      "krafprd_byom_v1",
+      JSON.stringify({ ...MOCK_BYOM, baseUrl: "http://127.0.0.1:1/v1", apiKey: "sk-test" }),
+    ],
+  );
+  await page.reload();
+}
+
+test.describe("KrafPRD E2E — Rust server + Leptos client", () => {
   test("1. Home, BYOM configuration, language & theme toggles", async ({ page }) => {
     const errors: string[] = [];
     page.on("console", (msg) => {
@@ -43,7 +55,7 @@ test.describe("SpecKraf E2E — Rust server + Leptos client", () => {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.goto("/");
-    await expect(page).toHaveTitle(/SpecKraf/);
+    await expect(page).toHaveTitle(/KrafPRD/);
     await expect(page.getByRole("heading", { name: "Apa yang ingin anda bina?" })).toBeVisible();
     await expect(page.locator(".starter-card")).toHaveCount(3);
 
@@ -219,5 +231,36 @@ test.describe("SpecKraf E2E — Rust server + Leptos client", () => {
     const url = tasksPage.url().replace("?step=2", "?step=5");
     await tasksPage.goto(url);
     await expect(tasksPage.locator(".markdown h1")).toBeVisible({ timeout: 60_000 });
+  });
+
+  test("4. Unreachable model shows an actionable error with BYOM shortcut", async ({ page }) => {
+    await seedUnreachableByom(page);
+    await createPlan(page, "Sistem contoh untuk menguji ralat sambungan model");
+
+    const alert = page.locator(".alert.error");
+    await expect(alert).toContainText(/Could not connect to the model server/i, {
+      timeout: 20_000,
+    });
+    await expect(alert).toContainText("127.0.0.1:1");
+    await expect(alert).not.toContainText("reqwest");
+    await alert.getByRole("button", { name: / tetapan BYOM/ }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+  });
+
+  test("5. Empty question list shows an explanatory state with a retry", async ({ page }) => {
+    await seedByom(page);
+    const emptyResponse = { questions: [] };
+    await page.route("**/api/plan/questions", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(emptyResponse) }),
+    );
+
+    await createPlan(page, "Sistem contoh untuk menguji keadaan soalan kosong");
+    const emptyState = page.locator(".center-pad");
+    await expect(emptyState).toContainText(/Tiada soalan dijana lagi/);
+    await expect(emptyState.getByRole("button", { name: /Jana Soalan/ })).toBeVisible();
+
+    await page.unroute("**/api/plan/questions");
+    await emptyState.getByRole("button", { name: /Jana Soalan/ }).click();
+    await expect(page.locator(".question-card")).toHaveCount(3, { timeout: 20_000 });
   });
 });

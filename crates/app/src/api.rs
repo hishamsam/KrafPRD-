@@ -1,4 +1,4 @@
-//! Typed client for the SpecKraf API (browser side).
+//! Typed client for the KrafPRD API (browser side).
 #![allow(dead_code)]
 
 use gloo_net::http::Request;
@@ -139,10 +139,37 @@ pub async fn update_plan(plan_id: &str, patch_body: &Value) -> Result<Plan, Stri
 }
 
 pub async fn generate_questions(plan_id: &str, byom: &ByomConfig) -> Result<Vec<Question>, String> {
-    let body = serde_json::json!({ "planId": plan_id, "byom": byom });
+    let (questions, _) = generate_questions_with_mode(plan_id, byom, false).await?;
+    Ok(questions)
+}
+
+pub async fn generate_questions_with_mode(
+    plan_id: &str,
+    byom: &ByomConfig,
+    follow_up: bool,
+) -> Result<(Vec<Question>, Option<RagMeta>), String> {
+    let body = serde_json::json!({
+        "planId": plan_id,
+        "byom": byom,
+        "followUp": follow_up,
+    });
     let result: Value = post("/plan/questions", &body).await?;
-    serde_json::from_value(result.get("questions").cloned().unwrap_or(Value::Array(vec![])))
-        .map_err(|e| e.to_string())
+    let questions: Vec<Question> =
+        serde_json::from_value(result.get("questions").cloned().unwrap_or(Value::Array(vec![])))
+            .map_err(|e| e.to_string())?;
+    let rag_meta: Option<RagMeta> = result
+        .get("ragMeta")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok());
+    Ok((questions, rag_meta))
+}
+
+pub async fn get_plan_rag(plan_id: &str) -> Result<RagMeta, String> {
+    get(&format!("/plan/{plan_id}/rag")).await
+}
+
+pub async fn refresh_plan_web_rag(plan_id: &str) -> Result<RagMeta, String> {
+    post(&format!("/plan/{plan_id}/web-rag"), &serde_json::json!({})).await
 }
 
 pub async fn recommend_tech(
@@ -337,7 +364,14 @@ impl StreamHandle {
             .unwrap_or(true);
         if finished {
             self.done = true;
-            return Ok(None);
+            let tail = self
+                .decoder
+                .decode()
+                .map_err(|e| format!("decode failed: {e:?}"))?;
+            if tail.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(tail));
         }
         let value = js_sys::Reflect::get(&result, &JsValue::from_str("value"))
             .map_err(|e| format!("stream value failed: {e:?}"))?;
@@ -348,8 +382,10 @@ impl StreamHandle {
     }
 
     fn decode(&self, buffer: &[u8]) -> Result<String, String> {
+        let options = web_sys::TextDecodeOptions::new();
+        options.set_stream(true);
         self.decoder
-            .decode_with_u8_array(buffer)
+            .decode_with_u8_array_and_options(buffer, &options)
             .map_err(|e| format!("decode failed: {e:?}"))
     }
 }
@@ -420,17 +456,24 @@ async fn fetch_stream(url: &str, body: &Value) -> Result<StreamHandle, String> {
     })
 }
 
-/// Streams the PRD as plain text, calling `on_delta` for every chunk.
-pub async fn generate_prd(
-    plan_id: &str,
-    byom: &ByomConfig,
+fn floor_char_boundary(s: &str, max_byte: usize) -> usize {
+    let mut idx = max_byte.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+async fn read_prd_stream(
+    url: &str,
+    body: &Value,
+    interrupted_msg: &str,
     mut on_delta: impl FnMut(&str),
 ) -> Result<String, String> {
-    const ERROR_MARKER: &str = "\n\n__SPECKRAF_ERROR__:";
-    let body = serde_json::json!({ "planId": plan_id, "byom": byom });
-    let mut handle = fetch_stream(&format!("{API}/plan/generate"), &body).await?;
+    const ERROR_MARKER: &str = "\n\n__KRAFPRD_ERROR__:";
+    let mut handle = fetch_stream(url, body).await?;
 
-    let mut full = String::new();
+    let mut out = String::new();
     let mut pending = String::new();
 
     while let Some(chunk) = handle.next_chunk().await? {
@@ -438,31 +481,63 @@ pub async fn generate_prd(
         if let Some(index) = pending.find(ERROR_MARKER) {
             let safe = pending[..index].to_string();
             if !safe.is_empty() {
-                full.push_str(&safe);
+                out.push_str(&safe);
                 on_delta(&safe);
             }
             let message = pending[index + ERROR_MARKER.len()..].trim().to_string();
             return Err(if message.is_empty() {
-                "PRD stream interrupted".into()
+                interrupted_msg.into()
             } else {
                 message
             });
         }
         if pending.len() > ERROR_MARKER.len() {
-            let split = pending.len() - ERROR_MARKER.len();
-            let safe = pending[..split].to_string();
-            pending = pending[split..].to_string();
-            if !safe.is_empty() {
-                full.push_str(&safe);
+            let split = floor_char_boundary(&pending, pending.len() - ERROR_MARKER.len());
+            if split > 0 {
+                let safe = pending[..split].to_string();
+                pending = pending[split..].to_string();
+                out.push_str(&safe);
                 on_delta(&safe);
             }
         }
     }
 
+    if let Some(index) = pending.find(ERROR_MARKER) {
+        let safe = pending[..index].to_string();
+        if !safe.is_empty() {
+            out.push_str(&safe);
+            on_delta(&safe);
+        }
+        let message = pending[index + ERROR_MARKER.len()..].trim().to_string();
+        return Err(if message.is_empty() {
+            interrupted_msg.into()
+        } else {
+            message
+        });
+    }
+
     if !pending.is_empty() {
-        full.push_str(&pending);
+        out.push_str(&pending);
         on_delta(&pending);
     }
+
+    Ok(out)
+}
+
+/// Streams the PRD as plain text, calling `on_delta` for every chunk.
+pub async fn generate_prd(
+    plan_id: &str,
+    byom: &ByomConfig,
+    on_delta: impl FnMut(&str),
+) -> Result<String, String> {
+    let body = serde_json::json!({ "planId": plan_id, "byom": byom });
+    let full = read_prd_stream(
+        &format!("{API}/plan/generate"),
+        &body,
+        "PRD stream interrupted",
+        on_delta,
+    )
+    .await?;
 
     if full.trim().is_empty() {
         return Err("Model returned an empty PRD document".into());
@@ -475,49 +550,20 @@ pub async fn continue_prd(
     plan_id: &str,
     existing: &str,
     byom: &ByomConfig,
-    mut on_delta: impl FnMut(&str),
+    on_delta: impl FnMut(&str),
 ) -> Result<String, String> {
-    const ERROR_MARKER: &str = "\n\n__SPECKRAF_ERROR__:";
     let body = serde_json::json!({
         "planId": plan_id,
         "content": existing,
         "byom": byom,
     });
-    let mut handle = fetch_stream(&format!("{API}/plan/prd/continue"), &body).await?;
-
-    let mut appended = String::new();
-    let mut pending = String::new();
-
-    while let Some(chunk) = handle.next_chunk().await? {
-        pending.push_str(&chunk);
-        if let Some(index) = pending.find(ERROR_MARKER) {
-            let safe = pending[..index].to_string();
-            if !safe.is_empty() {
-                appended.push_str(&safe);
-                on_delta(&safe);
-            }
-            let message = pending[index + ERROR_MARKER.len()..].trim().to_string();
-            return Err(if message.is_empty() {
-                "PRD continuation interrupted".into()
-            } else {
-                message
-            });
-        }
-        if pending.len() > ERROR_MARKER.len() {
-            let split = pending.len() - ERROR_MARKER.len();
-            let safe = pending[..split].to_string();
-            pending = pending[split..].to_string();
-            if !safe.is_empty() {
-                appended.push_str(&safe);
-                on_delta(&safe);
-            }
-        }
-    }
-
-    if !pending.is_empty() {
-        appended.push_str(&pending);
-        on_delta(&pending);
-    }
+    let appended = read_prd_stream(
+        &format!("{API}/plan/prd/continue"),
+        &body,
+        "PRD continuation interrupted",
+        on_delta,
+    )
+    .await?;
 
     Ok(format!("{existing}{appended}"))
 }
@@ -545,11 +591,13 @@ pub async fn send_chat(
 
     let mut buffer = String::new();
     let mut stream_error: Option<String> = None;
+    let mut saw_finish = false;
 
     fn process_block(
         block: &str,
         on_event: &mut dyn FnMut(ChatStreamEvent),
         stream_error: &mut Option<String>,
+        saw_finish: &mut bool,
     ) {
         let Some(line) = block.lines().find(|line| line.starts_with("data:")) else {
             return;
@@ -568,6 +616,7 @@ pub async fn send_chat(
                 }
             }
             Some("finish") => {
+                *saw_finish = true;
                 if let Some(prd) = data.get("prd").and_then(Value::as_str) {
                     on_event(ChatStreamEvent::Finish(prd.to_string()));
                 }
@@ -583,21 +632,24 @@ pub async fn send_chat(
     }
 
     while let Some(chunk) = handle.next_chunk().await? {
-        buffer.push_str(&chunk);
+        buffer.push_str(&chunk.replace("\r\n", "\n"));
         while let Some(index) = buffer.find("\n\n") {
             let block = buffer[..index].to_string();
             buffer = buffer[index + 2..].to_string();
-            process_block(&block, &mut on_event, &mut stream_error);
+            process_block(&block, &mut on_event, &mut stream_error, &mut saw_finish);
         }
     }
     if !buffer.trim().is_empty() {
-        process_block(&buffer, &mut on_event, &mut stream_error);
+        process_block(&buffer, &mut on_event, &mut stream_error, &mut saw_finish);
     }
 
-    match stream_error {
-        Some(error) => Err(error),
-        None => Ok(()),
+    if let Some(error) = stream_error {
+        return Err(error);
     }
+    if !saw_finish {
+        return Err("Sambungan strim semakan PRD terputus sebelum selesai. / Revision stream closed before completion.".into());
+    }
+    Ok(())
 }
 
 /// Subscribes to the task-generation SSE stream. Returns the live `EventSource`.
@@ -613,11 +665,13 @@ pub fn subscribe_generation(
     ))
     .map_err(|e| format!("{e:?}"))?;
 
+    let on_job = std::rc::Rc::new(on_job);
+    let on_job_event = on_job.clone();
     let job_callback = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
         move |event: web_sys::MessageEvent| {
             if let Some(data) = event.data().as_string() {
                 if let Ok(job) = serde_json::from_str::<GenerateJob>(&data) {
-                    on_job(job);
+                    on_job_event(job);
                 }
             }
         },
@@ -627,6 +681,8 @@ pub fn subscribe_generation(
         .map_err(|e| format!("{e:?}"))?;
     job_callback.forget();
 
+    let on_tasks = std::rc::Rc::new(on_tasks);
+    let on_tasks_event = on_tasks.clone();
     let tasks_callback = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
         move |event: web_sys::MessageEvent| {
             if let Some(data) = event.data().as_string() {
@@ -635,7 +691,7 @@ pub fn subscribe_generation(
                         if let Ok(tasks) =
                             serde_json::from_value::<Vec<GeneratedTask>>(tasks.clone())
                         {
-                            on_tasks(tasks);
+                            on_tasks_event(tasks);
                         }
                     }
                 }
@@ -646,6 +702,34 @@ pub fn subscribe_generation(
         .add_event_listener_with_callback("tasks", tasks_callback.as_ref().unchecked_ref())
         .map_err(|e| format!("{e:?}"))?;
     tasks_callback.forget();
+
+    // If SSE drops transiently, query the current job status so the UI never hangs forever.
+    let plan_id_err = plan_id.to_string();
+    let on_job_err = on_job.clone();
+    let on_tasks_err = on_tasks.clone();
+    let err_callback = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+        let pid = plan_id_err.clone();
+        let on_job = on_job_err.clone();
+        let on_tasks = on_tasks_err.clone();
+        leptos::task::spawn_local(async move {
+            if let Ok(job) = generation_status(&pid).await {
+                if job.status == "done" {
+                    if let Ok(fresh) = list_tasks(&pid).await {
+                        if !fresh.is_empty() {
+                            on_tasks(fresh);
+                        }
+                    }
+                    on_job(job);
+                } else if job.status == "error" || job.status == "idle" {
+                    on_job(job);
+                }
+            }
+        });
+    });
+    source
+        .add_event_listener_with_callback("error", err_callback.as_ref().unchecked_ref())
+        .map_err(|e| format!("{e:?}"))?;
+    err_callback.forget();
 
     Ok(source)
 }

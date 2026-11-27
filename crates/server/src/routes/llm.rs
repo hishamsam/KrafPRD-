@@ -85,5 +85,13 @@ async fn test_connection(
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
     let result = llm::test_connection(&cfg).await?;
+
+    let prd_cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
+    if prd_cfg.model != cfg.model {
+        llm::test_connection(&prd_cfg).await.map_err(|mut err| {
+            err.message = format!("Model PRD ({}) gagal: {}", prd_cfg.model, err.message);
+            err
+        })?;
+    }
     Ok(Json(result))
 }

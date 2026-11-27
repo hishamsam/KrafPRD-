@@ -18,6 +18,7 @@ use crate::error::{AppError, AppResult};
 use crate::llm::{self, ByomConfig};
 use crate::model::*;
 use crate::prompts;
+use crate::rag::{self, RagStage};
 use crate::routes::{AppState, GenEvent};
 
 pub fn router() -> Router<AppState> {
@@ -48,6 +49,8 @@ pub fn router() -> Router<AppState> {
         .route("/plan/{id}/agent-handoff", get(agent_handoff))
         .route("/plan/{id}/agent-token", post(agent_token))
         .route("/plan/{id}/workspace", post(workspace))
+        .route("/plan/{id}/rag", get(plan_rag_status))
+        .route("/plan/{id}/web-rag", post(refresh_plan_web_rag))
         .route("/plan/{id}/attachments", post(add_attachment))
         .route(
             "/plan/{id}/attachments/{attachment_id}",
@@ -447,18 +450,28 @@ fn remove_html_comments(input: &str) -> String {
 }
 
 fn sanitize_prd_markdown(markdown: &str) -> String {
-    let mut out = markdown.trim().to_string();
+    let mut out = llm::strip_think_blocks(markdown).trim().to_string();
 
     if let Some(rest) = out.strip_prefix("```") {
         let (tag, body) = rest.split_once('\n').unwrap_or(("", rest));
-        let tag = tag.trim().to_ascii_lowercase();
+        let tag = tag.trim_start().to_ascii_lowercase();
         if tag.is_empty() || tag == "markdown" || tag == "md" {
             let trimmed_body = body.trim_end();
-            out = trimmed_body
-                .strip_suffix("```")
-                .unwrap_or(trimmed_body)
-                .trim()
-                .to_string();
+            // Only strip a trailing ``` if the body has an odd number of fence lines,
+            // otherwise that final ``` closes a balanced inner block (e.g. Mermaid).
+            let fence_lines = trimmed_body
+                .lines()
+                .filter(|line| line.trim_start().starts_with("```"))
+                .count();
+            out = if fence_lines % 2 == 1 {
+                trimmed_body
+                    .strip_suffix("```")
+                    .unwrap_or(trimmed_body)
+                    .trim()
+                    .to_string()
+            } else {
+                trimmed_body.trim().to_string()
+            };
         }
     }
 
@@ -608,84 +621,182 @@ async fn list_plans(State(state): State<AppState>) -> AppResult<Json<Value>> {
 
 /* --------------------------- questions / tech ---------------------------- */
 
+fn normalize_question_items(raw: Option<&Vec<Value>>, existing_ids: &HashSet<String>, max_items: usize) -> Vec<Value> {
+    let allowed: HashSet<&str> = ["users", "workflow", "data", "integrations", "constraints"]
+        .into_iter()
+        .collect();
+    let mut seen_ids = existing_ids.clone();
+    let mut out = Vec::new();
+
+    for (idx, q) in raw.into_iter().flatten().enumerate() {
+        if out.len() >= max_items {
+            break;
+        }
+        let Some(question_text) = q
+            .get("question")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.chars().count() >= 6)
+        else {
+            continue;
+        };
+
+        let mut id = q
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("q-{}", idx + 1));
+        if seen_ids.contains(&id) {
+            id = format!("{id}-{}", existing_ids.len() + idx + 1);
+        }
+        seen_ids.insert(id.clone());
+
+        let category = q
+            .get("category")
+            .and_then(Value::as_str)
+            .filter(|c| allowed.contains(c));
+        let rationale = q
+            .get("rationale")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+
+        let cleaned_options: Vec<Value> = q
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|opts| {
+                opts.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|opt| {
+                        !opt.is_empty()
+                            && !opt.eq_ignore_ascii_case("other")
+                            && !opt.eq_ignore_ascii_case("+ other")
+                            && !opt.eq_ignore_ascii_case("lain-lain")
+                            && !opt.eq_ignore_ascii_case("+ lain-lain")
+                    })
+                    .map(|opt| Value::String(opt.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let requested_kind = q
+            .get("type")
+            .and_then(Value::as_str)
+            .filter(|t| ["text", "single_choice", "multi_choice"].contains(t))
+            .unwrap_or("text");
+        // Never emit a choice question without at least 2 concrete options.
+        let kind = if (requested_kind == "single_choice" || requested_kind == "multi_choice")
+            && cleaned_options.len() < 2
+        {
+            "text"
+        } else {
+            requested_kind
+        };
+
+        let mut obj = json!({
+            "id": id,
+            "question": question_text,
+            "type": kind,
+            "required": q.get("required").and_then(Value::as_bool).unwrap_or(false),
+        });
+        if let Some(category) = category {
+            obj["category"] = json!(category);
+        }
+        if let Some(rationale) = rationale {
+            obj["rationale"] = json!(rationale);
+        }
+        if kind != "text" && !cleaned_options.is_empty() {
+            obj["options"] = Value::Array(cleaned_options);
+        }
+        out.push(obj);
+    }
+
+    out
+}
+
 async fn questions(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
+    let follow_up = body.get("followUp").and_then(Value::as_bool).unwrap_or(false);
     let plan = require_plan(&state, plan_id).await?;
     let byom = parse_byom(&body)?;
+    let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
+    llm::assert_ready(&cfg)?;
     sync_plan_model_meta(&state, &plan.id, &byom, false).await?;
 
     let attachments = db::list_attachments(&state.pool, &plan.id).await?;
-    let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
-    let data = llm::complete_json(
-        &prompts::questions_prompt(&plan, &attachments),
-        &cfg,
-        0.25,
-        2800,
+    let rag_pack = rag::retrieve_for_stage(
+        &state.pool,
+        &plan,
+        &attachments,
+        if follow_up {
+            RagStage::FollowUpQuestions
+        } else {
+            RagStage::Questions
+        },
+        None,
     )
     .await?;
 
-    let allowed: HashSet<&str> = ["users", "workflow", "data", "integrations", "constraints"]
-        .into_iter()
-        .collect();
+    let prompt = if follow_up && !plan.question_answers.questions.is_empty() {
+        prompts::followup_questions_prompt(&plan, &rag_pack)
+    } else {
+        prompts::questions_prompt(&plan, &rag_pack)
+    };
+    let data = llm::complete_json(&prompt, &cfg, 0.25, 6144).await?;
 
-    let questions: Vec<Value> = data
-        .get("questions")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().take(7).collect::<Vec<_>>())
-        .unwrap_or_default()
-        .into_iter()
-        .enumerate()
-        .map(|(idx, q)| {
-            let category = q
-                .get("category")
-                .and_then(Value::as_str)
-                .filter(|c| allowed.contains(c));
-            let rationale = q
-                .get("rationale")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty());
-            let kind = q
-                .get("type")
-                .and_then(Value::as_str)
-                .filter(|t| ["text", "single_choice", "multi_choice"].contains(t))
-                .unwrap_or("text");
-            let mut obj = json!({
-                "id": q.get("id").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("q-{}", idx + 1)),
-                "question": q.get("question").cloned().unwrap_or(Value::Null),
-                "type": kind,
-                "required": q.get("required").and_then(Value::as_bool).unwrap_or(false),
-            });
-            if let Some(category) = category {
-                obj["category"] = json!(category);
-            }
-            if let Some(rationale) = rationale {
-                obj["rationale"] = json!(rationale);
-            }
-            if let Some(options) = q.get("options").filter(|v| v.is_array()) {
-                obj["options"] = options.clone();
-            }
-            obj
-        })
-        .collect();
+    let (merged_questions, preserved_answers) = if follow_up && !plan.question_answers.questions.is_empty() {
+        let existing_ids: HashSet<String> = plan
+            .question_answers
+            .questions
+            .iter()
+            .map(|q| q.id.clone())
+            .collect();
+        let added = normalize_question_items(data.get("questions").and_then(Value::as_array), &existing_ids, 4);
+        let mut list: Vec<Value> = plan
+            .question_answers
+            .questions
+            .iter()
+            .filter_map(|q| serde_json::to_value(q).ok())
+            .collect();
+        list.extend(added);
+        (list, plan.question_answers.answers.clone())
+    } else {
+        let fresh = normalize_question_items(
+            data.get("questions").and_then(Value::as_array),
+            &HashSet::new(),
+            9,
+        );
+        (fresh, HashMap::new())
+    };
 
     db::update_plan(
         &state.pool,
         &plan.id,
         PlanPatch {
             question_answers: Some(QuestionAnswers {
-                questions: serde_json::from_value(Value::Array(questions.clone())).unwrap_or_default(),
-                answers: HashMap::new(),
+                questions: serde_json::from_value(Value::Array(merged_questions.clone())).unwrap_or_default(),
+                answers: preserved_answers,
             }),
             ..Default::default()
         },
     )
     .await?;
 
-    Ok(Json(json!({ "questions": questions })))
+    Ok(Json(json!({
+        "questions": merged_questions,
+        "ragMeta": {
+            "retrievedChunks": rag_pack.total_retrieved(),
+            "indexedChunks": rag_pack.total_indexed_chunks,
+            "detectedDomains": rag_pack.detected_domains,
+            "webSources": rag_pack.web_sources,
+        }
+    })))
 }
 
 async fn recommend_tech(
@@ -698,12 +809,14 @@ async fn recommend_tech(
     sync_plan_model_meta(&state, &plan.id, &byom, false).await?;
 
     let attachments = db::list_attachments(&state.pool, &plan.id).await?;
+    let rag_pack =
+        rag::retrieve_for_stage(&state.pool, &plan, &attachments, RagStage::Tech, None).await?;
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
     let data = llm::complete_json(
-        &prompts::recommend_tech_prompt(&plan, &attachments),
+        &prompts::recommend_tech_prompt(&plan, &rag_pack),
         &cfg,
         0.25,
-        1400,
+        4096,
     )
     .await?;
 
@@ -737,6 +850,8 @@ async fn generate_roadmap(
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
     let plan = require_plan(&state, plan_id).await?;
     let byom = parse_byom(&body)?;
+    let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
+    llm::assert_ready(&cfg)?;
 
     db::update_plan(
         &state.pool,
@@ -750,22 +865,104 @@ async fn generate_roadmap(
     sync_plan_model_meta(&state, &plan.id, &byom, false).await?;
 
     let attachments = db::list_attachments(&state.pool, &plan.id).await?;
-    let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
+    let rag_pack =
+        rag::retrieve_for_stage(&state.pool, &plan, &attachments, RagStage::Roadmap, None).await?;
     let fallback = plan
         .title
         .clone()
         .unwrap_or_else(|| fallback_title(&plan.language));
 
     match llm::complete_json(
-        &prompts::roadmap_prompt(&plan, &attachments),
+        &prompts::roadmap_prompt(&plan, &rag_pack),
         &cfg,
         0.25,
-        4096,
+        8192,
     )
     .await
     {
         Ok(data) => {
-            let roadmap = normalize_roadmap_payload(&data, &fallback);
+            let mut roadmap = normalize_roadmap_payload(&data, &fallback);
+            if roadmap.features.is_empty() {
+                let err_msg = msg(
+                    &plan.language,
+                    "Model tidak mengembalikan sebarang ciri utama untuk peta ciri. Sila klik Jana Semula atau semak model AI anda.",
+                    "Model returned no core features for the blueprint. Please click Regenerate or check your AI model.",
+                );
+                let _ = db::update_plan(
+                    &state.pool,
+                    &plan.id,
+                    PlanPatch {
+                        status: Some(if plan.roadmap.is_some() { "ready" } else { "error" }.into()),
+                        ..Default::default()
+                    },
+                )
+                .await;
+                return Err(AppError::upstream(err_msg).with_code("EMPTY_ROADMAP"));
+            }
+
+            // Guarantee every core feature has concrete sub-features even if an
+            // upstream model omitted nested subFeatures on later features.
+            let missing: Vec<Feature> = roadmap
+                .features
+                .iter()
+                .filter(|f| {
+                    !roadmap
+                        .sub_features
+                        .iter()
+                        .any(|s| s.parent_name == f.name)
+                })
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                if let Ok(backfill) = llm::complete_json(
+                    &prompts::roadmap_subfeatures_backfill_prompt(&plan, &missing),
+                    &cfg,
+                    0.25,
+                    6144,
+                )
+                .await
+                {
+                    if let Some(items) = backfill.get("items").and_then(Value::as_array) {
+                        for entry in items {
+                            let raw_parent = entry
+                                .get("parentName")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let Some(canonical_parent) =
+                                match_roadmap_feature_name(&roadmap.features, raw_parent)
+                                    .map(str::to_string)
+                            else {
+                                continue;
+                            };
+                            if let Some(subs) = entry.get("subFeatures").and_then(Value::as_array) {
+                                for sub in subs {
+                                    let name = sub
+                                        .get("name")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    if name.is_empty() {
+                                        continue;
+                                    }
+                                    roadmap.sub_features.push(SubFeature {
+                                        id: Some(db::new_id()),
+                                        name,
+                                        summary: sub
+                                            .get("summary")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .trim()
+                                            .to_string(),
+                                        parent_name: canonical_parent.clone(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let saved = db::update_plan(
                 &state.pool,
                 &plan.id,
@@ -779,6 +976,7 @@ async fn generate_roadmap(
             .await?
             .ok_or_else(|| AppError::not_found(PLAN_NOT_FOUND))?;
             db::sync_roadmap_features(&state.pool, &plan.id, &roadmap).await?;
+            let _ = rag::sync_plan_index(&state.pool, &saved, &attachments, None).await;
             Ok(Json(with_roadmap(&saved)).into_response())
         }
         Err(err) => {
@@ -786,23 +984,23 @@ async fn generate_roadmap(
                 &state.pool,
                 &plan.id,
                 PlanPatch {
-                    status: Some("error".into()),
+                    status: Some(if plan.roadmap.is_some() { "ready" } else { "error" }.into()),
                     ..Default::default()
                 },
             )
             .await?;
             let status = err.status;
-            Ok((
-                status,
-                Json(json!({
-                    "status": "error",
-                    "error": err.message,
-                    "title": Value::Null,
-                    "features": [],
-                    "subFeatures": [],
-                })),
-            )
-                .into_response())
+            let mut payload = json!({
+                "status": "error",
+                "error": err.message,
+                "title": Value::Null,
+                "features": [],
+                "subFeatures": [],
+            });
+            if let Some(code) = err.code {
+                payload["code"] = json!(code);
+            }
+            Ok((status, Json(payload)).into_response())
         }
     }
 }
@@ -911,6 +1109,31 @@ async fn save_roadmap(
     })))
 }
 
+fn first_missing_prd_section(markdown: &str) -> usize {
+    let lower = markdown.to_ascii_lowercase();
+    for n in 1..=13 {
+        let has_section = lower.contains(&format!("## {n}."))
+            || lower.contains(&format!("## {n} "))
+            || lower.contains(&format!("## {n}:"))
+            || lower.contains(&format!("## bab {n}"))
+            || lower.contains(&format!("## section {n}"));
+        if !has_section {
+            return n;
+        }
+    }
+    14
+}
+
+fn strip_leading_markdown_fence(chunk: &str) -> &str {
+    let trimmed = chunk.trim_start_matches(['\r', '\n']);
+    for tag in ["```markdown\n", "```markdown\r\n", "```md\n", "```md\r\n", "```\n", "```\r\n"] {
+        if let Some(rest) = trimmed.strip_prefix(tag) {
+            return rest;
+        }
+    }
+    chunk
+}
+
 /* ------------------------------ PRD generate ----------------------------- */
 
 async fn generate_prd(
@@ -922,13 +1145,7 @@ async fn generate_prd(
     let byom = parse_byom(&body)?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
-    if cfg.requires_key && cfg.api_key.is_empty() {
-        return Err(AppError::unauthorized(msg(
-            &plan.language,
-            "Kunci API belum ditetapkan. Sila lengkapkan tetapan BYOM terlebih dahulu.",
-            "API key is not configured. Please complete your BYOM settings first.",
-        )));
-    }
+    llm::assert_ready(&cfg)?;
 
     db::update_plan(
         &state.pool,
@@ -942,20 +1159,82 @@ async fn generate_prd(
     sync_plan_model_meta(&state, &plan.id, &byom, true).await?;
 
     let attachments = db::list_attachments(&state.pool, &plan.id).await?;
-    let messages = prompts::prd_prompt(&plan, &attachments);
+    let rag_pack =
+        rag::retrieve_for_stage(&state.pool, &plan, &attachments, RagStage::Prd, None).await?;
+    let base_messages = prompts::prd_prompt(&plan, &attachments, &rag_pack);
+    let phase1_messages = prompts::prd_prompt_phase1(&plan, &attachments, &rag_pack);
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
     let task_state = state.clone();
     let task_plan = plan.clone();
+    let task_attachments = attachments.clone();
     let task_cfg = cfg.clone();
     tokio::spawn(async move {
         let delta_tx = tx.clone();
-        let mut sink = move |delta: &str| {
+        let mut p1_sink = move |delta: &str| {
             let _ = delta_tx.send(delta.to_string());
         };
 
-        let result = llm::stream(&messages, &task_cfg, 0.5, 8192, true, &mut sink).await;
-        drop(sink);
+        let phase1_result =
+            llm::stream(&phase1_messages, &task_cfg, 0.4, 8192, false, &mut p1_sink).await;
+        drop(p1_sink);
+
+        let result: AppResult<String> = match phase1_result {
+            Ok(p1_raw) => {
+                let p1_clean = sanitize_prd_markdown(&p1_raw);
+                let next_sec = first_missing_prd_section(&p1_clean);
+                if next_sec > 13 && !llm::looks_truncated_markdown(&p1_clean) {
+                    Ok(p1_clean)
+                } else {
+                    let en = task_plan.language == "en";
+                    let phase2_messages =
+                        prompts::prd_prompt_phase2(&base_messages, &p1_clean, next_sec.min(13), en);
+                    let separator = if p1_raw.ends_with("\n\n") {
+                        ""
+                    } else if p1_raw.ends_with('\n') {
+                        "\n"
+                    } else {
+                        "\n\n"
+                    };
+                    if !separator.is_empty() {
+                        let _ = tx.send(separator.to_string());
+                    }
+
+                    let mut prefix_buf = String::new();
+                    let mut flushed_prefix = false;
+                    let p2_tx = tx.clone();
+                    let mut p2_sink = move |delta: &str| {
+                        if flushed_prefix {
+                            let _ = p2_tx.send(delta.to_string());
+                        } else {
+                            prefix_buf.push_str(delta);
+                            if prefix_buf.chars().count() >= 16 {
+                                let clean = strip_leading_markdown_fence(&prefix_buf);
+                                if !clean.is_empty() {
+                                    let _ = p2_tx.send(clean.to_string());
+                                }
+                                flushed_prefix = true;
+                            }
+                        }
+                    };
+                    let p2_res =
+                        llm::stream(&phase2_messages, &task_cfg, 0.4, 8192, true, &mut p2_sink).await;
+                    drop(p2_sink);
+                    match p2_res {
+                        Ok(p2_raw) => {
+                            let p2_clean = strip_leading_markdown_fence(&p2_raw);
+                            Ok(format!("{p1_clean}\n\n{p2_clean}"))
+                        }
+                        Err(err) if !p1_clean.trim().is_empty() => {
+                            tracing::warn!(error = %err, "PRD phase 2 failed; preserving phase 1 output");
+                            Ok(p1_clean)
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+            }
+            Err(err) => Err(err),
+        };
 
         match result {
             Ok(text) => {
@@ -971,7 +1250,7 @@ async fn generate_prd(
                     )
                     .await;
                     let _ = tx.send(format!(
-                        "\n\n__SPECKRAF_ERROR__:{}",
+                        "\n\n__KRAFPRD_ERROR__:{}",
                         msg(
                             &task_plan.language,
                             "Model mengembalikan dokumen PRD yang kosong. Sila cuba lagi atau semak tetapan model AI anda.",
@@ -982,9 +1261,10 @@ async fn generate_prd(
                 }
 
                 if let Err(err) = db::save_document(&task_state.pool, &task_plan.id, &full).await {
-                    let _ = tx.send(format!("\n\n__SPECKRAF_ERROR__:{}", err.message));
+                    let _ = tx.send(format!("\n\n__KRAFPRD_ERROR__:{}", err.message));
                     return;
                 }
+                let _ = rag::sync_plan_index(&task_state.pool, &task_plan, &task_attachments, Some(&full)).await;
 
                 let title = extract_title(&full).or_else(|| task_plan.title.clone());
                 let _ = db::update_plan(
@@ -1036,7 +1316,7 @@ async fn generate_prd(
                     },
                 )
                 .await;
-                let _ = tx.send(format!("\n\n__SPECKRAF_ERROR__:{}", err.message));
+                let _ = tx.send(format!("\n\n__KRAFPRD_ERROR__:{}", err.message));
             }
         }
     });
@@ -1067,13 +1347,7 @@ async fn continue_prd(
     let byom = parse_byom(&body)?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
-    if cfg.requires_key && cfg.api_key.is_empty() {
-        return Err(AppError::unauthorized(msg(
-            &plan.language,
-            "Kunci API belum ditetapkan. Sila lengkapkan tetapan BYOM terlebih dahulu.",
-            "API key is not configured. Please complete your BYOM settings first.",
-        )));
-    }
+    llm::assert_ready(&cfg)?;
 
     let existing = body
         .get("content")
@@ -1101,11 +1375,14 @@ async fn continue_prd(
     sync_plan_model_meta(&state, &plan.id, &byom, true).await?;
 
     let attachments = db::list_attachments(&state.pool, &plan.id).await?;
-    let messages = prompts::prd_prompt(&plan, &attachments);
+    let rag_pack =
+        rag::retrieve_for_stage(&state.pool, &plan, &attachments, RagStage::Prd, None).await?;
+    let messages = prompts::prd_prompt(&plan, &attachments, &rag_pack);
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
     let task_state = state.clone();
     let task_plan = plan.clone();
+    let task_attachments = attachments.clone();
     let task_cfg = cfg.clone();
     tokio::spawn(async move {
         let delta_tx = tx.clone();
@@ -1114,16 +1391,37 @@ async fn continue_prd(
         };
 
         let result =
-            llm::continue_stream(&messages, &task_cfg, 0.5, 8192, &existing, &mut sink).await;
+            llm::continue_stream(&messages, &task_cfg, 0.4, 8192, &existing, &mut sink).await;
         drop(sink);
 
         match result {
             Ok(text) => {
                 let full = sanitize_prd_markdown(&text);
-                if let Err(err) = db::save_document(&task_state.pool, &task_plan.id, &full).await {
-                    let _ = tx.send(format!("\n\n__SPECKRAF_ERROR__:{}", err.message));
+                if full.trim().len() <= existing.trim().len() + 8 {
+                    let _ = db::update_plan(
+                        &task_state.pool,
+                        &task_plan.id,
+                        PlanPatch {
+                            status: Some("completed".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                    let _ = tx.send(format!(
+                        "\n\n__KRAFPRD_ERROR__:{}",
+                        msg(
+                            &task_plan.language,
+                            "Model tidak menghasilkan teks sambungan baharu (kemungkinan had token pemikiran). Sila klik Sambung PRD sekali lagi atau pilih model penulis PRD yang bukan penaakulan berat.",
+                            "Model did not emit new continuation text (likely thinking token exhaustion). Please click Continue PRD again or select a faster non-reasoning PRD writer model.",
+                        )
+                    ));
                     return;
                 }
+                if let Err(err) = db::save_document(&task_state.pool, &task_plan.id, &full).await {
+                    let _ = tx.send(format!("\n\n__KRAFPRD_ERROR__:{}", err.message));
+                    return;
+                }
+                let _ = rag::sync_plan_index(&task_state.pool, &task_plan, &task_attachments, Some(&full)).await;
                 let title = extract_title(&full).or_else(|| task_plan.title.clone());
                 let _ = db::update_plan(
                     &task_state.pool,
@@ -1147,7 +1445,7 @@ async fn continue_prd(
                     },
                 )
                 .await;
-                let _ = tx.send(format!("\n\n__SPECKRAF_ERROR__:{}", err.message));
+                let _ = tx.send(format!("\n\n__KRAFPRD_ERROR__:{}", err.message));
             }
         }
     });
@@ -1180,13 +1478,7 @@ async fn chat_revise(
     let byom = parse_byom(&body)?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
-    if cfg.requires_key && cfg.api_key.is_empty() {
-        return Err(AppError::unauthorized(msg(
-            &plan.language,
-            "Kunci API belum ditetapkan. Sila lengkapkan tetapan BYOM terlebih dahulu.",
-            "API key is not configured. Please complete your BYOM settings first.",
-        )));
-    }
+    llm::assert_ready(&cfg)?;
 
     let latest = db::latest_document(&state.pool, &plan.id).await?;
     let mut plan_with_prd = plan.clone();
@@ -1202,19 +1494,38 @@ async fn chat_revise(
     let last_user = messages.iter().rev().find(|m| {
         m.get("role").and_then(Value::as_str) == Some("user")
     });
-    if let Some(last_user) = last_user {
-        let text = value_parts_to_text(last_user.get("content"));
-        if !text.is_empty() {
-            db::add_chat(&state.pool, &plan.id, "user", &text).await?;
-        }
-    }
+    let latest_user_text = last_user
+        .map(|u| value_parts_to_text(u.get("content")).trim().to_string())
+        .unwrap_or_default();
 
-    let history = db::list_chat(&state.pool, &plan.id).await?;
-    let messages = prompts::revise_prompt_from_chat(&plan_with_prd, &history);
+    let attachments = db::list_attachments(&state.pool, &plan.id).await?;
+    let rag_pack = rag::retrieve_for_stage(
+        &state.pool,
+        &plan_with_prd,
+        &attachments,
+        RagStage::Revise,
+        Some(&latest_user_text),
+    )
+    .await?;
+    let mut history = db::list_chat(&state.pool, &plan.id).await?;
+    if !latest_user_text.is_empty() {
+        history.push(ChatMessage {
+            id: "pending-user".into(),
+            plan_id: plan.id.clone(),
+            role: "user".into(),
+            content: vec![ChatPart {
+                kind: "text".into(),
+                text: latest_user_text.clone(),
+            }],
+            created_at: String::new(),
+        });
+    }
+    let messages = prompts::revise_prompt_from_chat(&plan_with_prd, &history, Some(&rag_pack));
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let task_state = state.clone();
     let task_plan = plan.clone();
+    let task_attachments = attachments.clone();
     let task_cfg = cfg.clone();
 
     tokio::spawn(async move {
@@ -1226,7 +1537,7 @@ async fn chat_revise(
             ));
         };
 
-        match llm::stream(&messages, &task_cfg, 0.5, 8192, true, &mut sink).await {
+        match llm::stream(&messages, &task_cfg, 0.4, 8192, true, &mut sink).await {
             Ok(text) => {
                 let cleaned = sanitize_prd_markdown(&text);
                 if cleaned.trim().is_empty() {
@@ -1239,6 +1550,10 @@ async fn chat_revise(
                     ));
                 } else {
                     let _ = db::save_document(&task_state.pool, &task_plan.id, &cleaned).await;
+                    let _ = rag::sync_plan_index(&task_state.pool, &task_plan, &task_attachments, Some(&cleaned)).await;
+                    if !latest_user_text.is_empty() {
+                        let _ = db::add_chat(&task_state.pool, &task_plan.id, "user", &latest_user_text).await;
+                    }
                     let _ = db::add_chat(
                         &task_state.pool,
                         &task_plan.id,
@@ -1262,6 +1577,7 @@ async fn chat_revise(
                     "data: {}\n\n",
                     json!({ "type": "error", "error": err.message })
                 ));
+                let _ = tx.send("data: [DONE]\n\n".to_string());
             }
         }
     });
@@ -1317,17 +1633,31 @@ async fn revise(
             msg(&plan.language, "Kemas kini PRD.", "Refine PRD.")
         });
 
+    let attachments = db::list_attachments(&state.pool, &plan.id).await?;
+    let rag_pack = rag::retrieve_for_stage(
+        &state.pool,
+        &plan_with_prd,
+        &attachments,
+        RagStage::Revise,
+        Some(&instruction),
+    )
+    .await?;
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
     let text = llm::complete(
-        &prompts::revise_prompt(&plan_with_prd, &[("user".into(), instruction)]),
+        &prompts::revise_prompt(
+            &plan_with_prd,
+            &[("user".into(), instruction)],
+            Some(&rag_pack),
+        ),
         &cfg,
-        0.4,
-        4096,
+        0.35,
+        8192,
     )
     .await?;
 
     let full = sanitize_prd_markdown(&text);
     db::save_document(&state.pool, &plan.id, &full).await?;
+    let _ = rag::sync_plan_index(&state.pool, &plan, &attachments, Some(&full)).await;
     Ok(Json(json!({ "prd": full })))
 }
 
@@ -1338,13 +1668,12 @@ async fn save_document(
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    require_plan(&state, plan_id).await?;
-    let documents = db::save_document(
-        &state.pool,
-        plan_id,
-        body.get("content").and_then(Value::as_str).unwrap_or(""),
-    )
-    .await?;
+    let plan = require_plan(&state, plan_id).await?;
+    let content = body.get("content").and_then(Value::as_str).unwrap_or("");
+    let documents = db::save_document(&state.pool, plan_id, content).await?;
+    if let Ok(attachments) = db::list_attachments(&state.pool, plan_id).await {
+        let _ = rag::sync_plan_index(&state.pool, &plan, &attachments, Some(content)).await;
+    }
     db::update_plan(
         &state.pool,
         plan_id,
@@ -1376,6 +1705,8 @@ async fn start_generation(
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
     let plan = require_plan(&state, plan_id).await?;
     let byom = parse_byom(&body)?;
+    let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
+    llm::assert_ready(&cfg)?;
     sync_plan_model_meta(&state, &plan.id, &byom, false).await?;
 
     let total = plan
@@ -1451,13 +1782,21 @@ async fn generate_tasks_inner(
     let mut plan_with_prd = plan.clone();
     plan_with_prd.generated_prd = latest.map(|d| d.content);
     let attachments = db::list_attachments(&state.pool, &plan.id).await?;
+    let rag_pack = rag::retrieve_for_stage(
+        &state.pool,
+        &plan_with_prd,
+        &attachments,
+        RagStage::Tasks,
+        None,
+    )
+    .await?;
 
     let cfg = llm::resolve_llm_config(byom, &state.config.llm, false);
     let data = llm::complete_json(
-        &prompts::tasks_prompt(&plan_with_prd, &attachments),
+        &prompts::tasks_prompt(&plan_with_prd, &rag_pack),
         &cfg,
         0.25,
-        8192,
+        12288,
     )
     .await?;
 
@@ -1517,6 +1856,15 @@ async fn generate_tasks_inner(
             })
         })
         .collect();
+
+    if new_tasks.is_empty() {
+        return Err(AppError::upstream(msg(
+            &plan.language,
+            "Model tidak mengembalikan sebarang tugas pelaksanaan. Tugas sedia ada dikekalkan — sila cuba jana semula atau semak tetapan model AI.",
+            "Model returned no implementation tasks. Existing tasks were preserved — please retry or check your AI model settings.",
+        ))
+        .with_code("EMPTY_TASKS"));
+    }
 
     db::replace_tasks(&state.pool, &plan.id, &new_tasks).await?;
     db::list_tasks(&state.pool, &plan.id).await
@@ -1605,11 +1953,14 @@ async fn generate_features(
     sync_plan_model_meta(&state, &plan.id, &byom, false).await?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
+    let attachments = db::list_attachments(&state.pool, &plan.id).await?;
+    let rag_pack =
+        rag::retrieve_for_stage(&state.pool, &plan, &attachments, RagStage::Roadmap, None).await?;
     let data = llm::complete_json(
-        &prompts::roadmap_prompt(&plan, &[]),
+        &prompts::roadmap_prompt(&plan, &rag_pack),
         &cfg,
         0.25,
-        4096,
+        8192,
     )
     .await?;
 
@@ -1665,12 +2016,23 @@ async fn generate_tasks(
     Ok(Json(json!({ "tasks": tasks })))
 }
 
+fn normalize_task_status(raw: &str) -> AppResult<&'static str> {
+    match raw.trim() {
+        "todo" => Ok("todo"),
+        "in_progress" => Ok("in_progress"),
+        "done" => Ok("done"),
+        other => Err(AppError::bad_request(format!(
+            "Invalid task status: \"{other}\" (expected todo, in_progress, or done)"
+        ))),
+    }
+}
+
 async fn bulk_status(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let status = body.get("status").and_then(Value::as_str).unwrap_or("todo");
+    let status = normalize_task_status(body.get("status").and_then(Value::as_str).unwrap_or("todo"))?;
     let ids: Option<HashSet<String>> = body.get("ids").and_then(Value::as_array).map(|items| {
         items
             .iter()
@@ -1695,7 +2057,7 @@ async fn task_status(
     Path(task_id): Path<String>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    let status = body.get("status").and_then(Value::as_str).unwrap_or("todo");
+    let status = normalize_task_status(body.get("status").and_then(Value::as_str).unwrap_or("todo"))?;
     let Some(task) = db::set_task_status(&state.pool, &task_id, status).await? else {
         return Err(AppError::not_found(
             "Task not found / Tugas tidak ditemui",
@@ -1791,7 +2153,7 @@ async fn agent_handoff(
     };
 
     let mut lines: Vec<String> = vec![
-        format!("# SpecKraf Agent Execution Handoff — {title}"),
+        format!("# KrafPRD Agent Execution Handoff — {title}"),
         String::new(),
         "## Context & Tech Stack".to_string(),
         if stack_items.is_empty() {
@@ -1816,7 +2178,7 @@ async fn agent_handoff(
 
     lines.extend(context7_lines);
     lines.push("## Implementation Tasks".to_string());
-    lines.push("REQUIRED — Live Web Board Sync: As you work through each task below, run the `in_progress` curl before starting and the `done` curl immediately after verification so the SpecKraf web page updates automatically.".to_string());
+    lines.push("REQUIRED — Live Web Board Sync: As you work through each task below, run the `in_progress` curl before starting and the `done` curl immediately after verification so the KrafPRD web page updates automatically.".to_string());
     lines.push(String::new());
 
     for (idx, task) in tasks.iter().enumerate() {
@@ -1863,14 +2225,69 @@ async fn agent_handoff(
         .into_response())
 }
 
-/* ----------------------------- attachments ------------------------------- */
+/* ----------------------------- attachments & RAG ------------------------- */
+
+async fn plan_rag_status(
+    State(state): State<AppState>,
+    Path(plan_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let plan = require_plan(&state, &plan_id).await?;
+    let latest = db::latest_document(&state.pool, &plan.id).await?;
+    let mut plan_with_prd = plan.clone();
+    plan_with_prd.generated_prd = latest.map(|d| d.content);
+    let attachments = db::list_attachments(&state.pool, &plan.id).await?;
+    let pack = rag::retrieve_for_stage(
+        &state.pool,
+        &plan_with_prd,
+        &attachments,
+        RagStage::Prd,
+        None,
+    )
+    .await?;
+    Ok(Json(json!({
+        "indexedChunks": pack.total_indexed_chunks,
+        "retrievedChunks": pack.total_retrieved(),
+        "detectedDomains": pack.detected_domains,
+        "webSources": pack.web_sources,
+        "unresolvedCount": pack.unresolved_gaps.len(),
+        "attachmentCount": attachments.len(),
+    })))
+}
+
+async fn refresh_plan_web_rag(
+    State(state): State<AppState>,
+    Path(plan_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let plan = require_plan(&state, &plan_id).await?;
+    let web_sources = rag::ensure_web_rag_for_idea(&state.pool, &plan, true).await?;
+    let latest = db::latest_document(&state.pool, &plan.id).await?;
+    let mut plan_with_prd = plan.clone();
+    plan_with_prd.generated_prd = latest.map(|d| d.content);
+    let attachments = db::list_attachments(&state.pool, &plan.id).await?;
+    let pack = rag::retrieve_for_stage(
+        &state.pool,
+        &plan_with_prd,
+        &attachments,
+        RagStage::Questions,
+        None,
+    )
+    .await?;
+    Ok(Json(json!({
+        "indexedChunks": pack.total_indexed_chunks,
+        "retrievedChunks": pack.total_retrieved(),
+        "detectedDomains": pack.detected_domains,
+        "webSources": web_sources,
+        "unresolvedCount": pack.unresolved_gaps.len(),
+        "attachmentCount": attachments.len(),
+    })))
+}
 
 async fn add_attachment(
     State(state): State<AppState>,
     Path(plan_id): Path<String>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    require_plan(&state, &plan_id).await?;
+    let plan = require_plan(&state, &plan_id).await?;
     let Some(file_name) = body
         .get("fileName")
         .and_then(Value::as_str)
@@ -1885,6 +2302,16 @@ async fn add_attachment(
     let text = body.get("text").and_then(Value::as_str).unwrap_or("");
 
     let attachment = db::add_attachment(&state.pool, &plan_id, file_name, mime, text).await?;
+    if let Ok(all_att) = db::list_attachments(&state.pool, &plan_id).await {
+        let latest = db::latest_document(&state.pool, &plan_id).await.ok().flatten();
+        let _ = rag::sync_plan_index(
+            &state.pool,
+            &plan,
+            &all_att,
+            latest.as_ref().map(|d| d.content.as_str()),
+        )
+        .await;
+    }
     Ok(Json(json!({ "attachment": attachment })))
 }
 
@@ -1893,6 +2320,18 @@ async fn remove_attachment_by_id(
     Path((plan_id, attachment_id)): Path<(String, String)>,
 ) -> AppResult<Json<Value>> {
     db::remove_attachment(&state.pool, &plan_id, &attachment_id).await?;
+    if let Ok(Some(plan)) = db::get_plan(&state.pool, &plan_id).await {
+        if let Ok(all_att) = db::list_attachments(&state.pool, &plan_id).await {
+            let latest = db::latest_document(&state.pool, &plan_id).await.ok().flatten();
+            let _ = rag::sync_plan_index(
+                &state.pool,
+                &plan,
+                &all_att,
+                latest.as_ref().map(|d| d.content.as_str()),
+            )
+            .await;
+        }
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1974,9 +2413,16 @@ mod tests {
 
     #[test]
     fn sanitize_prd_strips_unclosed_outer_markdown_fence() {
-        let raw = "```markdown\n# Tajuk\n\nIsi kandungan";
+        let raw = "<think>drafting</think>\n```markdown\n# Tajuk\n\nIsi kandungan";
         let cleaned = sanitize_prd_markdown(raw);
         assert_eq!(cleaned, "# Tajuk\n\nIsi kandungan");
+
+        // Unclosed outer ```markdown ending with a balanced inner ```mermaid block
+        // must NOT eat the closing ``` of the Mermaid diagram.
+        let unclosed_with_mermaid = "```markdown\n# Tajuk\n\n```mermaid\nflowchart LR\n  A --> B\n```";
+        let cleaned_mermaid = sanitize_prd_markdown(unclosed_with_mermaid);
+        assert!(cleaned_mermaid.starts_with("# Tajuk"));
+        assert!(cleaned_mermaid.ends_with("```"));
     }
 
     #[test]
@@ -2030,5 +2476,53 @@ mod tests {
             ),
             Some("f1-id".into())
         );
+    }
+
+    #[test]
+    fn normalizes_questions_and_downgrades_optionless_choice_types() {
+        let raw = vec![
+            json!({
+                "id": "broken-choice",
+                "category": "data",
+                "question": "Antara kandungan berikut, yang manakah perlu diurus?",
+                "type": "multi_choice",
+                "options": ["Lain-lain"]
+            }),
+            json!({
+                "id": "valid-choice",
+                "category": "users",
+                "question": "Siapa yang boleh menerbitkan kandungan laman?",
+                "rationale": "Menentukan Bab 3 & Bab 6.",
+                "type": "single_choice",
+                "options": ["Pemilik sahaja", "Pemilik & Editor", "+ Lain-lain"]
+            }),
+        ];
+        let normalized = normalize_question_items(Some(&raw), &HashSet::new(), 9);
+        assert_eq!(normalized.len(), 2);
+        assert_eq!(normalized[0]["type"], "text");
+        assert!(normalized[0].get("options").is_none());
+        assert_eq!(normalized[1]["type"], "single_choice");
+        assert_eq!(normalized[1]["options"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn normalizes_nested_roadmap_features_and_subfeatures() {
+        let payload = json!({
+            "title": "Portfolio Peribadi",
+            "features": [
+                {
+                    "name": "Profil & Pautan Linktree",
+                    "summary": "Urus profil dan pautan.",
+                    "subFeatures": [
+                        { "name": "Susunan Blok", "summary": "Seret dan lepas urutan." },
+                        { "name": "Jadual Pautan", "summary": "Tarikh mula dan tamat." }
+                    ]
+                }
+            ]
+        });
+        let roadmap = normalize_roadmap_payload(&payload, "Fallback");
+        assert_eq!(roadmap.features.len(), 1);
+        assert_eq!(roadmap.sub_features.len(), 2);
+        assert_eq!(roadmap.sub_features[0].parent_name, "Profil & Pautan Linktree");
     }
 }

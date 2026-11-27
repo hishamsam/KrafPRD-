@@ -5,7 +5,7 @@ use crate::components::*;
 use crate::i18n::strings;
 use crate::icons::Icon;
 use crate::pages;
-use crate::store::use_store;
+use crate::store::{use_store, AppStore};
 use crate::types::*;
 use crate::utils::*;
 
@@ -14,7 +14,7 @@ pub struct PlanCtx {
     pub plan_id: String,
     pub payload: RwSignal<PlanPayload>,
     pub lang: Signal<Lang>,
-    pub toast: RwSignal<Option<String>>,
+    pub store: AppStore,
     /// Client-side step navigation (keeps the SPA mounted, no page reload).
     pub goto: Callback<usize>,
 }
@@ -31,7 +31,7 @@ impl PlanCtx {
     }
 
     pub fn notify(&self, message: impl Into<String>) {
-        self.toast.set(Some(message.into()));
+        self.store.notify(message);
     }
 }
 
@@ -101,7 +101,7 @@ pub fn PlanWizard() -> impl IntoView {
         plan_id: plan_id(),
         payload,
         lang: plan_lang,
-        toast: store.toast,
+        store,
         goto,
     };
     provide_context(ctx);
@@ -225,8 +225,18 @@ pub fn save_and_goto(ctx: &PlanCtx, patch: serde_json::Value, step: usize) {
     let payload = ctx.payload;
     let goto = ctx.goto;
     leptos::task::spawn_local(async move {
-        if let Ok(updated) = crate::api::update_plan(&plan_id, &patch).await {
-            payload.update(|current| current.plan = updated);
+        if let Ok(mut updated) = crate::api::update_plan(&plan_id, &patch).await {
+            payload.update(|current| {
+                // PATCH /api/plan/{id} returns raw plan columns without attached
+                // document versions; preserve them so navigating back doesn't blank PRD.
+                if updated.generated_prd.is_none() {
+                    updated.generated_prd = current.plan.generated_prd.clone();
+                }
+                if updated.versions.is_none() {
+                    updated.versions = current.plan.versions.clone();
+                }
+                current.plan = updated;
+            });
         }
         goto.run(step);
     });

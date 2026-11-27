@@ -22,16 +22,40 @@ pub struct ProviderPreset {
     pub models: Vec<ModelOption>,
 }
 
+fn default_provider() -> String {
+    "openai".into()
+}
+fn default_protocol() -> String {
+    "openai".into()
+}
+fn default_base_url() -> String {
+    "https://api.openai.com/v1".into()
+}
+fn default_model() -> String {
+    "gpt-4.1".into()
+}
+fn default_requires_key() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ByomConfig {
+    #[serde(default)]
     pub use_server_default: bool,
+    #[serde(default = "default_provider")]
     pub provider: String,
+    #[serde(default = "default_protocol")]
     pub protocol: String,
+    #[serde(default = "default_base_url")]
     pub base_url: String,
+    #[serde(default)]
     pub api_key: String,
+    #[serde(default = "default_model")]
     pub model: String,
+    #[serde(default)]
     pub prd_model: String,
+    #[serde(default = "default_requires_key")]
     pub requires_key: bool,
 }
 
@@ -39,18 +63,47 @@ impl Default for ByomConfig {
     fn default() -> Self {
         Self {
             use_server_default: false,
-            provider: "openai".into(),
-            protocol: "openai".into(),
-            base_url: "https://api.openai.com/v1".into(),
+            provider: default_provider(),
+            protocol: default_protocol(),
+            base_url: default_base_url(),
             api_key: String::new(),
-            model: "gpt-4.1".into(),
+            model: default_model(),
             prd_model: String::new(),
-            requires_key: true,
+            requires_key: default_requires_key(),
         }
     }
 }
 
 impl ByomConfig {
+    /// Trims whitespace and normalizes user-entered connection fields.
+    pub fn normalized(mut self) -> Self {
+        self.use_server_default = false;
+        self.provider = self.provider.trim().to_string();
+        self.protocol = self.protocol.trim().to_string();
+        let mut base = self.base_url.trim().trim_end_matches('/').to_string();
+        for suffix in ["/chat/completions", "/completions", "/messages"] {
+            if base.len() >= suffix.len()
+                && base[base.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+            {
+                base = base[..base.len() - suffix.len()]
+                    .trim_end_matches('/')
+                    .to_string();
+                break;
+            }
+        }
+        self.base_url = base;
+        let trimmed_key = self.api_key.trim();
+        self.api_key = trimmed_key
+            .strip_prefix("Bearer ")
+            .or_else(|| trimmed_key.strip_prefix("bearer "))
+            .unwrap_or(trimmed_key)
+            .trim()
+            .to_string();
+        self.model = self.model.trim().to_string();
+        self.prd_model = self.prd_model.trim().to_string();
+        self
+    }
+
     pub fn is_configured(&self) -> bool {
         if self.use_server_default {
             return true;
@@ -359,7 +412,7 @@ impl Plan {
             .unwrap_or_else(|| {
                 let idea = self.idea.trim();
                 if idea.is_empty() {
-                    "SpecKraf".into()
+                    "KrafPRD".into()
                 } else {
                     idea.chars().take(64).collect()
                 }
@@ -452,6 +505,32 @@ pub struct GenerateJob {
     pub error: Option<String>,
     #[serde(default)]
     pub steps: Vec<JobStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WebRagSource {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RagMeta {
+    #[serde(default)]
+    pub retrieved_chunks: usize,
+    #[serde(default)]
+    pub indexed_chunks: usize,
+    #[serde(default)]
+    pub detected_domains: Vec<String>,
+    #[serde(default)]
+    pub web_sources: Vec<WebRagSource>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

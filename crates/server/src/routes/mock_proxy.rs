@@ -1,7 +1,7 @@
 //! Development-only pass-through for BYOM upstreams that cannot send CORS
 //! headers (for example a local mock model server running in a browser E2E).
 //!
-//! Enable with `SPECKRAF_MOCK_UPSTREAM=http://127.0.0.1:8899` and point the
+//! Enable with `KRAFPRD_MOCK_UPSTREAM=http://127.0.0.1:8899` and point the
 //! BYOM base URL at `<server>/mock/v1`. Requests are forwarded verbatim and the
 //! upstream response is streamed back, so SSE works unchanged.
 //!
@@ -33,7 +33,7 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn forward(State(state): State<AppState>, request: Request) -> Response {
-    let Ok(upstream) = std::env::var("SPECKRAF_MOCK_UPSTREAM") else {
+    let Ok(upstream) = std::env::var("KRAFPRD_MOCK_UPSTREAM") else {
         return (StatusCode::NOT_FOUND, "mock upstream disabled").into_response();
     };
     let upstream = upstream.trim_end_matches('/').to_string();

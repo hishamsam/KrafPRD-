@@ -71,8 +71,29 @@ impl From<sqlx::Error> for AppError {
     }
 }
 
+/// Connection failures are user-configuration problems, not model failures.
+/// Replacing the raw `reqwest` text with an actionable message keeps the
+/// details (the URL that failed) while telling the user what to check.
+fn connection_error_message(url: Option<&str>) -> String {
+    match url {
+        Some(url) => format!(
+            "Tidak dapat menyambung ke pelayan model di {url}. Semak Base URL API dalam tetapan BYOM dan pastikan pelayan itu berjalan. / Could not connect to the model server at {url}. Check the API Base URL in BYOM settings and make sure the server is running."
+        ),
+        None => concat!(
+            "Tidak dapat menyambung ke pelayan model. Semak Base URL API dalam tetapan BYOM. / ",
+            "Could not connect to the model server. Check the API Base URL in BYOM settings."
+        )
+        .to_string(),
+    }
+}
+
 impl From<reqwest::Error> for AppError {
     fn from(err: reqwest::Error) -> Self {
+        if err.is_connect() || err.is_timeout() {
+            let endpoint = err.url().map(|url| url.to_string());
+            return Self::upstream(connection_error_message(endpoint.as_deref()))
+                .with_code("LLM_UNREACHABLE");
+        }
         Self::upstream(format!("Upstream request failed: {err}"))
     }
 }
@@ -84,3 +105,33 @@ impl From<serde_json::Error> for AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_error_message_is_actionable() {
+        let message = connection_error_message(Some("http://localhost:8000/v1/chat/completions"));
+        assert!(message.contains("http://localhost:8000/v1/chat/completions"));
+        assert!(message.contains("Base URL"));
+        assert!(message.contains("BYOM"));
+        assert!(message.contains("Could not connect"));
+    }
+
+    #[tokio::test]
+    async fn unreachable_model_maps_to_friendly_error() {
+        let error = reqwest::Client::new()
+            .post("http://127.0.0.1:1/v1/chat/completions")
+            .send()
+            .await
+            .expect_err("nothing should be listening on port 1");
+
+        assert!(error.is_connect(), "unexpected error kind: {error:?}");
+        let app_error: AppError = error.into();
+        assert_eq!(app_error.code, Some("LLM_UNREACHABLE"));
+        assert_eq!(app_error.status, StatusCode::BAD_GATEWAY);
+        assert!(app_error.message.contains("127.0.0.1:1"));
+        assert!(!app_error.message.contains("Upstream request failed"));
+    }
+}

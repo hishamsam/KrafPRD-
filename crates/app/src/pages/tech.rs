@@ -148,7 +148,7 @@ pub fn TechStep() -> impl IntoView {
                 return;
             }
             let plan_id = plan_id.clone();
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             recommending.set(true);
             error.set(None);
             leptos::task::spawn_local(async move {
@@ -338,9 +338,7 @@ pub fn TechStep() -> impl IntoView {
                 </div>
             </Show>
 
-            {move || error.get().map(|message| view! {
-                <p class="alert error"><Icon name="alert"/>" "{message}</p>
-            })}
+            {move || error.get().map(|message| view! { <ErrorAlert message=message/> })}
 
             <div class="stack-summary">{summary_pills}</div>
 

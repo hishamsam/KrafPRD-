@@ -2,7 +2,7 @@
 """Minimal OpenAI-compatible mock model server for end-to-end testing.
 
 Answers every /v1/chat/completions call with a valid JSON payload or a
-Markdown PRD depending on what the SpecKraf prompt asks for.
+Markdown PRD depending on what the KrafPRD prompt asks for.
 """
 import json
 import os

@@ -5,7 +5,8 @@
 use serde_json::Value;
 
 use crate::llm::Msg;
-use crate::model::{Attachment, ChatMessage, Plan, QuestionAnswers, Roadmap, TechStack};
+use crate::model::{Attachment, ChatMessage, Feature, Plan, QuestionAnswers, Roadmap, TechStack};
+use crate::rag::RagContextPack;
 
 fn is_en(language: &str) -> bool {
     language == "en"
@@ -184,7 +185,7 @@ Peraturan:
   - "constraints": platform/peranti sasaran, skala transaksi/pengguna, sempadan MVP fasa pertama
 - JANGAN tanya perkara yang sudah dinyatakan dengan jelas dalam idea, lampiran, atau timbunan teknologi."###;
 
-pub fn questions_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
+pub fn questions_prompt(plan: &Plan, rag: &RagContextPack) -> Vec<Msg> {
     let en = is_en(&plan.language);
     let has_stack = [
         &plan.tech_stack.frontend,
@@ -217,14 +218,36 @@ pub fn questions_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
         plan.idea,
         stack_block,
         if en {
-            "ATTACHMENTS / REFERENCE NOTES"
+            "RAG REFERENCE CONTEXT"
         } else {
-            "LAMPIRAN / NOTA RUJUKAN"
+            "KONTEKS RUJUKAN (RAG)"
         },
-        attachments_block(attachments, &plan.language)
+        rag.format_for_prompt(&plan.language, 5000)
     );
 
     vec![msg("system", system), msg("user", user)]
+}
+
+pub fn followup_questions_prompt(plan: &Plan, rag: &RagContextPack) -> Vec<Msg> {
+    let en = is_en(&plan.language);
+    let mut msgs = questions_prompt(plan, rag);
+    if let Some(last) = msgs.last_mut() {
+        last.content.push_str(&format!(
+            "\n\n{}:\n{}\n\n{}",
+            if en {
+                "ALREADY ASKED & ANSWERED"
+            } else {
+                "SOALAN & JAWAPAN SEDIA ADA"
+            },
+            qa_block(&plan.question_answers, &plan.language),
+            if en {
+                "Generate ONLY 3 to 4 deeper follow-up questions that resolve remaining ambiguities without repeating existing questions."
+            } else {
+                "Jana HANYA 3 hingga 4 soalan susulan yang lebih mendalam bagi menutup kelompongan yang masih ada tanpa mengulang soalan sedia ada."
+            }
+        ));
+    }
+    msgs
 }
 
 /* ---------------------------- 1b. tech recommendation -------------------- */
@@ -247,7 +270,7 @@ Peraturan:
 - Jika sesuatu lapisan tidak diperlukan (contoh: alat CLI tanpa antaramuka web), nyatakan "Tiada (CLI)".
 - Bahasa bagi "rationale" MESTI Bahasa Melayu Malaysia yang profesional."###;
 
-pub fn recommend_tech_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
+pub fn recommend_tech_prompt(plan: &Plan, rag: &RagContextPack) -> Vec<Msg> {
     let en = is_en(&plan.language);
     let user = format!(
         "{}:\n{}\n\n{}:\n{}\n\n{}:\n{}",
@@ -255,8 +278,8 @@ pub fn recommend_tech_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg
         plan.idea,
         if en { "DISCOVERY ANSWERS" } else { "JAWAPAN PENEMUAN" },
         qa_block(&plan.question_answers, &plan.language),
-        if en { "ATTACHMENTS" } else { "LAMPIRAN" },
-        attachments_block(attachments, &plan.language)
+        if en { "RAG REFERENCE CONTEXT" } else { "KONTEKS RUJUKAN (RAG)" },
+        rag.format_for_prompt(&plan.language, 4500)
     );
     vec![
         msg(
@@ -289,7 +312,7 @@ Peraturan:
 - Elakkan item umum yang kabur; setiap ciri mestilah boleh dilaksanakan terus oleh pembangun.
 - Bahasa output MESTI Bahasa Melayu Malaysia yang kemas dan profesional (elakkan Bahasa Indonesia)."###;
 
-pub fn roadmap_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
+pub fn roadmap_prompt(plan: &Plan, rag: &RagContextPack) -> Vec<Msg> {
     let en = is_en(&plan.language);
     let user = format!(
         "{}:\n{}\n\n{}:\n{}\n\n{}:\n{}\n\n{}:\n{}",
@@ -299,8 +322,8 @@ pub fn roadmap_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
         tech_line(&plan.tech_stack, &plan.language),
         if en { "DISCOVERY ANSWERS" } else { "JAWAPAN PENEMUAN" },
         qa_block(&plan.question_answers, &plan.language),
-        if en { "ATTACHMENTS" } else { "LAMPIRAN" },
-        attachments_block(attachments, &plan.language)
+        if en { "RAG REFERENCE CONTEXT" } else { "KONTEKS RUJUKAN (RAG)" },
+        rag.format_for_prompt(&plan.language, 5000)
     );
     vec![
         msg(
@@ -309,6 +332,31 @@ pub fn roadmap_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
         ),
         msg("user", user),
     ]
+}
+
+pub fn roadmap_subfeatures_backfill_prompt(plan: &Plan, missing_features: &[Feature]) -> Vec<Msg> {
+    let en = is_en(&plan.language);
+    let system = if en {
+        "You are a Senior Product Manager. Generate concrete sub-features for the listed core features.\nRespond ONLY with valid JSON: {\"subFeatures\":[{\"name\":\"Sub-feature Name\",\"summary\":\"1-2 crisp sentences\",\"parentName\":\"Exact Feature Name\"}]}\nRules:\n- Generate 3 to 4 concrete sub-features for EACH listed parent feature.\n- Every \"parentName\" MUST match the listed feature name character-for-character."
+    } else {
+        "Anda ialah Pengurus Produk Kanan. Jana sub-ciri konkrit bagi setiap ciri utama yang disenaraikan.\nBalas HANYA JSON yang sah: {\"subFeatures\":[{\"name\":\"Nama Sub-ciri\",\"summary\":\"1-2 ayat padat\",\"parentName\":\"Nama Ciri Utama Tepat\"}]}\nPeraturan:\n- Jana 3 hingga 4 sub-ciri konkrit bagi SETIAP ciri induk yang disenaraikan.\n- Setiap \"parentName\" MESTI sepadan tepat huruf demi huruf dengan nama ciri induk."
+    };
+    let user = format!(
+        "{}:\n{}\n\n{}:\n{}",
+        if en { "IDEA" } else { "IDEA PRODUK" },
+        plan.idea,
+        if en {
+            "FEATURES MISSING SUB-FEATURES"
+        } else {
+            "CIRI UTAMA YANG MEMERLUKAN SUB-CIRI"
+        },
+        missing_features
+            .iter()
+            .map(|f| format!("- {}: {}", f.name, f.summary))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    vec![msg("system", system), msg("user", user)]
 }
 
 /* --------------------------------- 3. PRD -------------------------------- */
@@ -539,7 +587,11 @@ STRUKTUR DOKUMEN WAJIB (patuhi aras tajuk `#`, `##`, `###` di bawah supaya navig
 
 *Dokumen ini merupakan draf sementara dan boleh berubah mengikut perbincangan serta pengesahan lanjut.*"###;
 
-pub fn prd_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
+pub fn prd_prompt(
+    plan: &Plan,
+    attachments: &[Attachment],
+    rag: &RagContextPack,
+) -> Vec<Msg> {
     let en = is_en(&plan.language);
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
 
@@ -550,6 +602,12 @@ pub fn prd_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
             "Approved Feature Blueprint"
         } else {
             "Peta Ciri Diluluskan"
+        }
+        .to_string(),
+        if en {
+            "RAG Knowledge Index"
+        } else {
+            "Indeks Pengetahuan RAG"
         }
         .to_string(),
     ];
@@ -565,29 +623,82 @@ pub fn prd_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
         .replace("{{TODAY}}", &today)
         .replace("{{RELATED_INPUTS}}", &related_inputs);
 
+    let rag_context = rag.format_for_prompt(&plan.language, 7500);
+
     let user = format!(
         "{}:\n{}\n\n{}:\n{}\n\n{}:\n{}\n\n{}:\n{}\n\n{}:\n{}",
         if en { "PRODUCT IDEA" } else { "IDEA PRODUK" },
         plan.idea,
         if en {
-            "APPROVED FEATURE BLUEPRINT"
+            "APPROVED FEATURE BLUEPRINT (MAP EVERY F# AND F#.#)"
         } else {
-            "PETA CIRI DILULUSKAN"
+            "PETA CIRI DILULUSKAN (PETAKAN SETIAP F# DAN F#.#)"
         },
         roadmap_text(&plan.roadmap),
         if en { "TECH STACK" } else { "TIMBUNAN TEKNOLOGI" },
         tech_line(&plan.tech_stack, &plan.language),
-        if en { "DISCOVERY ANSWERS" } else { "JAWAPAN PENEMUAN" },
+        if en { "CONFIRMED DISCOVERY ANSWERS" } else { "JAWAPAN PENEMUAN DISAHKAN" },
         qa_block(&plan.question_answers, &plan.language),
         if en {
-            "ATTACHMENTS / REFERENCE NOTES"
+            "RAG RETRIEVED SPECIFICATION CONTEXT"
         } else {
-            "LAMPIRAN / NOTA RUJUKAN"
+            "KONTEKS SPESIFIKASI & RUJUKAN (RAG)"
         },
-        attachments_block(attachments, &plan.language)
+        rag_context
     );
 
     vec![msg("system", system), msg("user", user)]
+}
+
+pub fn prd_prompt_phase1(
+    plan: &Plan,
+    attachments: &[Attachment],
+    rag: &RagContextPack,
+) -> Vec<Msg> {
+    let mut msgs = prd_prompt(plan, attachments, rag);
+    let en = is_en(&plan.language);
+    if let Some(last) = msgs.last_mut() {
+        last.content.push_str(if en {
+            "\n\nPHASE 1 INSTRUCTION:\nWrite ONLY the document header (Title, Status, Metadata table, `---`) and Sections 1 through 6 (`## 1.` to `## 6.`, covering every F# and F#.# module). Stop cleanly right after Section 6 finishes — do NOT write Sections 7–13 in this response, and do NOT wrap output in ```markdown fences."
+        } else {
+            "\n\nARAHAN FASA 1:\nTulis HANYA pengepala dokumen (Tajuk, Status, Jadual Butiran, `---`) dan Bab 1 hingga Bab 6 (`## 1.` hingga `## 6.`, merangkumi setiap modul F# dan F#.#). Berhenti dengan kemas sebaik sahaja Bab 6 selesai — JANGAN tulis Bab 7–13 dalam respons ini, dan JANGAN bungkus output dalam blok ```markdown."
+        });
+    }
+    msgs
+}
+
+pub fn prd_prompt_phase2(
+    base_messages: &[Msg],
+    phase1_output: &str,
+    start_section: usize,
+    en: bool,
+) -> Vec<Msg> {
+    let mut msgs = base_messages.to_vec();
+    let trimmed = phase1_output.trim();
+    let assistant_ctx = if trimmed.chars().count() > 6000 {
+        let tail_start = trimmed
+            .char_indices()
+            .rev()
+            .nth(5499)
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        format!("[...earlier sections omitted...]\n\n{}", &trimmed[tail_start..])
+    } else {
+        trimmed.to_string()
+    };
+    msgs.push(msg("assistant", assistant_ctx));
+
+    let instruction = if en {
+        format!(
+            "PHASE 2 INSTRUCTION:\nContinue the PRD seamlessly starting from Section {start_section} through Section 13 (`## 7.` Key User Flows, `## 8.` Data Model with `erDiagram`, `## 9.` Non-Functional Requirements, `## 10.` Third-Party Integrations, `## 11.` Proposed Features / Phase 2, `## 12.` Open Questions / TBD, `## 13.` Glossary, and the closing draft note). If the previous output stopped mid-line or mid-section, finish that interrupted part cleanly first, then complete all remaining sections through Section 13. Do NOT repeat the title, metadata table, or already-written sections, and do NOT wrap output in ```markdown fences."
+        )
+    } else {
+        format!(
+            "ARAHAN FASA 2:\nSambung PRD ini secara lancar bermula daripada Bab {start_section} hingga Bab 13 (`## 7.` Aliran Pengguna Utama, `## 8.` Model Data berserta `erDiagram`, `## 9.` Keperluan Bukan Fungsian, `## 10.` Integrasi Pihak Ketiga, `## 11.` Ciri Usulan / Fasa Lanjutan, `## 12.` Soalan Terbuka / TBD, `## 13.` Glosarium, serta nota penutup draf). Jika output sebelum ini terhenti di tengah baris atau bab, lengkapkan bahagian yang terhenti itu dahulu dengan kemas, kemudian siapkan baki bab hingga Bab 13. JANGAN ulang tajuk, jadual butiran, atau bab yang telah ditulis, dan JANGAN bungkus output dalam blok ```markdown."
+        )
+    };
+    msgs.push(msg("user", instruction));
+    msgs
 }
 
 /* ------------------------------- 4. revise ------------------------------- */
@@ -606,16 +717,39 @@ Peraturan:
 - Jika pengguna memutuskan atau menjawab item daripada Bab 12 (Soalan Terbuka / TBD), kemas kini bab berkaitan dan alihkan/keluarkan item yang telah selesai itu daripada Bab 12.
 - Jangan mengarang maklumat yang belum diputuskan, jangan tinggalkan `{{...}}` atau komen `<!-- ... -->`, dan jangan bungkus output dalam blok ```markdown (hanya guna ```mermaid``` untuk gambar rajah). Bahasa output MESTI Bahasa Melayu Malaysia yang profesional (elakkan Bahasa Indonesia)."###;
 
-pub fn revise_prompt(plan: &Plan, history: &[(String, String)]) -> Vec<Msg> {
+pub fn revise_prompt(
+    plan: &Plan,
+    history: &[(String, String)],
+    rag: Option<&RagContextPack>,
+) -> Vec<Msg> {
     let en = is_en(&plan.language);
-    let transcript = history
+    let recent_slice = if history.len() > 10 {
+        &history[history.len() - 10..]
+    } else {
+        history
+    };
+    let transcript = recent_slice
         .iter()
         .map(|(role, content)| format!("{}: {}", role.to_uppercase(), content))
         .collect::<Vec<_>>()
         .join("\n");
 
+    let rag_section = rag
+        .map(|r| {
+            format!(
+                "\n\n{}:\n{}",
+                if en {
+                    "RAG RETRIEVED CONTEXT"
+                } else {
+                    "KONTEKS RUJUKAN (RAG)"
+                },
+                r.format_for_prompt(&plan.language, 4500)
+            )
+        })
+        .unwrap_or_default();
+
     let user = format!(
-        "{}:\n{}\n\n{}:\n\n{}\n\n{}:\n{}",
+        "{}:\n{}\n\n{}:\n\n{}{}\n\n{}:\n{}",
         if en {
             "APPROVED FEATURE BLUEPRINT"
         } else {
@@ -626,6 +760,7 @@ pub fn revise_prompt(plan: &Plan, history: &[(String, String)]) -> Vec<Msg> {
         plan.generated_prd
             .clone()
             .unwrap_or_else(|| if en { "(empty)" } else { "(kosong)" }.into()),
+        rag_section,
         if en { "REVISION CHAT" } else { "PERBUALAN SEMAKAN" },
         transcript
     );
@@ -639,7 +774,11 @@ pub fn revise_prompt(plan: &Plan, history: &[(String, String)]) -> Vec<Msg> {
     ]
 }
 
-pub fn revise_prompt_from_chat(plan: &Plan, history: &[ChatMessage]) -> Vec<Msg> {
+pub fn revise_prompt_from_chat(
+    plan: &Plan,
+    history: &[ChatMessage],
+    rag: Option<&RagContextPack>,
+) -> Vec<Msg> {
     let pairs = history
         .iter()
         .map(|m| {
@@ -653,7 +792,7 @@ pub fn revise_prompt_from_chat(plan: &Plan, history: &[ChatMessage]) -> Vec<Msg>
             )
         })
         .collect::<Vec<_>>();
-    revise_prompt(plan, &pairs)
+    revise_prompt(plan, &pairs, rag)
 }
 
 /* -------------------------------- 5. tasks ------------------------------- */
@@ -678,7 +817,7 @@ Peraturan:
 - Rujuk ID keperluan PRD (cth. AUTH-1, TRX-2) serta entiti model data `snake_case` yang relevan daripada konteks PRD jika ada.
 - Bahasa output MESTI Bahasa Melayu Malaysia yang jelas dan profesional."###;
 
-pub fn tasks_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
+pub fn tasks_prompt(plan: &Plan, rag: &RagContextPack) -> Vec<Msg> {
     let en = is_en(&plan.language);
     let prd_excerpt: String = plan
         .generated_prd
@@ -711,11 +850,12 @@ pub fn tasks_prompt(plan: &Plan, attachments: &[Attachment]) -> Vec<Msg> {
             prd_excerpt
         ));
     }
-    if !attachments.is_empty() {
+    let rag_context = rag.format_for_prompt(&plan.language, 4500);
+    if !rag_context.trim().is_empty() {
         user.push_str(&format!(
             "\n\n{}:\n{}",
-            if en { "ATTACHMENTS" } else { "LAMPIRAN" },
-            attachments_block(attachments, &plan.language)
+            if en { "RAG REFERENCE CONTEXT" } else { "KONTEKS RUJUKAN (RAG)" },
+            rag_context
         ));
     }
 

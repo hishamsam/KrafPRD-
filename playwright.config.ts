@@ -33,8 +33,8 @@ export default defineConfig({
     },
     {
       command:
-        "PORT=8799 DATA_DIR=/tmp/speckraf-e2e SPECKRAF_STATIC_DIR=crates/app/dist " +
-        "SPECKRAF_MOCK_UPSTREAM=http://127.0.0.1:8899 ./target/release/speckraf-server",
+        "PORT=8799 DATA_DIR=/tmp/krafprd-e2e KRAFPRD_STATIC_DIR=crates/app/dist " +
+        "KRAFPRD_MOCK_UPSTREAM=http://127.0.0.1:8899 ./target/release/krafprd-server",
       url: "http://127.0.0.1:8799/api/health",
       reuseExistingServer: true,
       timeout: 60_000,

@@ -1,12 +1,12 @@
 [package]
-name = "speckraf-app"
+name = "krafprd-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "SpecKraf web client — Leptos (CSR/WASM) front end."
+description = "KrafPRD web client — Leptos (CSR/WASM) front end."
 
 [[bin]]
-name = "speckraf-app"
+name = "krafprd-app"
 path = "src/main.rs"
 
 [dependencies]
@@ -19,7 +19,7 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 gloo-net = { version = "0.8", features = ["http"] }
 console_error_panic_hook = "0.1"
-speckraf-markdown = { path = "../markdown" }
+krafprd-markdown = { path = "../markdown" }
 web-sys = { version = "0.3", features = [
   "Window",
   "Document",
@@ -54,6 +54,7 @@ web-sys = { version = "0.3", features = [
   "ScrollToOptions",
   "Location",
   "TextDecoder",
+  "TextDecodeOptions",
   "Node",
   "console",
 ] }

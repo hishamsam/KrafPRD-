@@ -1,26 +1,29 @@
 ---
-name: SpecKraf
+name: KrafPRD
 description: Open-source BYOM product specification and PRD studio in Bahasa Melayu and English
 colors:
-  primary: "oklch(0.48 0.18 258)"
-  background: "oklch(0.982 0.004 85)"
-  surface: "oklch(0.956 0.008 245)"
-  card: "oklch(1 0 0)"
-  foreground: "oklch(0.2 0.02 255)"
-  muted-foreground: "oklch(0.46 0.02 255)"
-  border: "oklch(0.89 0.012 250)"
-  success: "oklch(0.52 0.15 158)"
-  warning: "oklch(0.64 0.16 70)"
-  destructive: "oklch(0.54 0.21 25)"
+  primary: "#F6C90E"
+  charcoal: "#303841"
+  slate: "#3A4750"
+  signal-yellow: "#F6C90E"
+  background: "#EEEEEE"
+  surface: "#E2E5E8"
+  card: "#FFFFFF"
+  foreground: "#303841"
+  muted-foreground: "#46525D"
+  border: "#D3D8DD"
+  success: "#2B7A4B"
+  warning: "#8A5600"
+  destructive: "#B3261E"
 typography:
   body:
-    fontFamily: "Figtree, ui-sans-serif, system-ui, sans-serif"
+    fontFamily: "Plus Jakarta Sans, ui-sans-serif, system-ui, sans-serif"
     fontSize: "1rem"
     fontWeight: 400
-    lineHeight: 1.7
+    lineHeight: 1.6
   mono:
     fontFamily: "JetBrains Mono, ui-monospace, monospace"
-    fontSize: "0.85rem"
+    fontSize: "0.84rem"
     fontWeight: 500
 rounded:
   md: "8px"
@@ -28,51 +31,50 @@ rounded:
   xl: "16px"
 ---
 
-# Design System: SpecKraf
+# Design System: KrafPRD
 
 ## Overview
 
-**Creative North Star: "The Drafting Desk"**
+**Creative North Star: "The Charcoal Drafting Studio"**
 
-SpecKraf pairs an Operate-mode planning workbench with a Read-mode PRD document canvas. Surfaces use mineral alabaster paper in light mode and obsidian slate in dark mode, anchored by a single Cobalt Blueprint accent reserved for active progress, primary actions, and focused controls.
+KrafPRD pairs an Operate-mode planning workbench with a Read-mode PRD document canvas. Surfaces use soft grey studio paper in light mode and charcoal in dark mode, anchored by a four-stop palette (`#303841` Charcoal, `#3A4750` Slate, `#F6C90E` Signal Yellow, `#EEEEEE` Paper Grey). Yellow is reserved for primary actions and active state markers; text and borders stay charcoal/slate.
 
 **Key Characteristics:**
-- Two-layer neutral hierarchy separating workspace chrome (`surface`) from content cards (`card`) and canvas (`background`).
+- Layered surface hierarchy separating recessed rails (`surface`) from elevated cards (`card`) and canvas (`background`).
 - Consistent 1.75px stroke SVG iconography across navigation, stack layers, and document actions.
-- Authored SVG Bezier blueprint graph connecting `PRD → Features → Sub-features` with synchronized hover highlighting.
+- Drafting dot-grid blueprint graph connecting `PRD → Features → Sub-features` with slate connectors.
 
 ## Colors
 
 ### Primary
-- **Cobalt Blueprint** (`oklch(0.48 0.18 258)` light / `oklch(0.64 0.17 256)` dark): Primary actions, active language/step indicators, and active blueprint connectors.
+- **Signal Yellow** (`#F6C90E`, token `--cta`): Primary buttons, active step/language indicators, progress fill and selection. Always paired with Charcoal text (`--cta-on`). In dark mode it doubles as the accent for links and focus states.
+- **Slate** (`#3A4750`, token `--accent` in light mode): Links, active outlines, icon emphasis and the blueprint root node.
+- **Charcoal** (`#303841`): Light-mode typography, topbar brand mark, and dark-mode elevated surfaces.
 
 ### Neutral
-- **Alabaster Paper** (`oklch(0.982 0.004 85)`): Primary light canvas.
-- **Drafting Rail** (`oklch(0.956 0.008 245)`): Top bars, drawers, and secondary panels.
-- **Obsidian Ink** (`oklch(0.2 0.02 255)`): Primary text with high readability.
-
-### Named Rules
-**The Rare Accent Rule.** Primary Cobalt appears only on primary actions, active step markers, and selected states—never as decorative fills.
+- **Paper Grey** (`#EEEEEE`): Primary light canvas.
+- **Drafting Wash** (`#E2E5E8`): Segmented wells, recessed rails, and Kanban columns.
+- **Dark canvas** (`#22282F`) with Charcoal cards (`#303841`) in dark mode.
 
 ## Typography
 
-**Body Font:** `Figtree` with system-ui fallback across all UI chrome, headings, and prose.
-**Mono Font:** `JetBrains Mono` strictly for model identifiers, API base URLs, version tags, and Markdown code blocks.
+**Body Font:** `Plus Jakarta Sans` with system-ui fallback across all UI chrome, headings, and prose.
+**Mono Font:** `JetBrains Mono` strictly for model identifiers, API base URLs, version tags, feature codes, and Markdown code blocks.
 
 ## Layout
 
-- Persistent sticky `TopBar` (`56px` height) housing brand mark, wizard progress rail, active BYOM pill, `BM | EN` switcher, and theme toggle.
-- PRD Read view constrains prose to `72ch` with an optional section outline rail at `xl` viewports.
+- Persistent sticky `TopBar` (`58px` min-height) housing brand mark, responsive wizard progress rail, active BYOM pill, `BM | EN` switcher, and theme toggle.
+- PRD Read view constrains prose to `74ch` with a sticky section outline rail and collapsible AI revision chat rail.
 
 ## Elevation & Depth
 
-Surfaces rely on crisp `1px` borders and subtle tonal layering (`surface` vs `card`) at rest. Shadows are reserved exclusively for floating overlays (`ByomDrawer`, `PlansHistory`, `TechCombobox` dropdown, and `Toast`).
+Surfaces rely on crisp `1px` borders, tonal layering (`surface` vs `card`), and restrained elevation shadows on interactive cards, floating stepper docks, and overlays (`ByomDrawer`, `HistoryDrawer`, `TechCombobox`, `Toast`).
 
 ## Do's and Don'ts
 
 ### Do:
 - **Do** keep all UI and generated prompts localized strictly to Bahasa Melayu (`ms`) and English (`en`).
-- **Do** show the active BYOM model in the top bar across every screen.
+- **Do** show the active BYOM model in the top bar across every screen and respect `prefers-reduced-motion`.
 
 ### Don't:
 - **Don't** use raw Unicode emojis in place of the SVG icon system.

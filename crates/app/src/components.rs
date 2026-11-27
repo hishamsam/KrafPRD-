@@ -4,7 +4,7 @@ use wasm_bindgen::JsCast;
 
 use crate::i18n::{fill, strings};
 use crate::icons::Icon;
-use speckraf_markdown::render_markdown;
+use krafprd_markdown::render_markdown;
 use crate::store::use_store;
 use crate::types::*;
 use crate::utils::*;
@@ -66,7 +66,7 @@ pub fn TopBar(
                 <a class="brand" href="/">
                     <span class="brand-mark"><Icon name="logo"/></span>
                     <span class="brand-text">
-                        <strong>"Spec"<span class="brand-accent">"Kraf"</span></strong>
+                        <strong>"Kraf"<span class="brand-accent">"PRD"</span></strong>
                     </span>
                 </a>
 
@@ -109,45 +109,55 @@ pub fn TopBar(
 
                 <div class="topbar-actions">
                     <button class="byom-pill" on:click=move |_| store.drawer_open.set(true)>
-                        <span class=move || if store.byom.get().is_configured() { "dot ok" } else { "dot" }></span>
+                        <span class=move || if store.is_llm_ready() { "dot ok" } else { "dot" }></span>
                         <span class="byom-name">{move || store.active_display_name()}</span>
                         <Icon name="chevron-down" size=14/>
                     </button>
 
-                    <button
-                        class="icon-btn"
-                        title=move || strings(lang.get()).nav_saved_plans
-                        on:click=move |_| store.history_open.set(true)
-                    >
-                        <Icon name="history"/>
-                    </button>
+                    <span class="topbar-divider" aria-hidden="true"></span>
 
-                    <div class="lang-switch" role="group" aria-label="Language">
+                    <div class="topbar-util-group">
                         <button
-                            class=move || if lang.get() == Lang::Ms { "active" } else { "" }
-                            on:click=move |_| store.set_lang(Lang::Ms)
-                        >"BM"</button>
+                            class="icon-btn"
+                            title=move || strings(lang.get()).nav_saved_plans
+                            aria-label=move || strings(lang.get()).nav_saved_plans
+                            on:click=move |_| store.history_open.set(true)
+                        >
+                            <Icon name="history"/>
+                        </button>
+
+                        <div class="lang-switch" role="group" aria-label="Language">
+                            <button
+                                class=move || if lang.get() == Lang::Ms { "active" } else { "" }
+                                on:click=move |_| store.set_lang(Lang::Ms)
+                            >"BM"</button>
+                            <button
+                                class=move || if lang.get() == Lang::En { "active" } else { "" }
+                                on:click=move |_| store.set_lang(Lang::En)
+                            >"EN"</button>
+                        </div>
+
                         <button
-                            class=move || if lang.get() == Lang::En { "active" } else { "" }
-                            on:click=move |_| store.set_lang(Lang::En)
-                        >"EN"</button>
+                            class="icon-btn"
+                            title=move || if theme.get() == Theme::Light {
+                                strings(lang.get()).nav_theme_dark.to_string()
+                            } else {
+                                strings(lang.get()).nav_theme_light.to_string()
+                            }
+                            aria-label=move || if theme.get() == Theme::Light {
+                                strings(lang.get()).nav_theme_dark.to_string()
+                            } else {
+                                strings(lang.get()).nav_theme_light.to_string()
+                            }
+                            on:click=move |_| store.toggle_theme()
+                        >
+                            {move || if theme.get() == Theme::Light {
+                                view! { <Icon name="moon"/> }.into_any()
+                            } else {
+                                view! { <Icon name="sun"/> }.into_any()
+                            }}
+                        </button>
                     </div>
-
-                    <button
-                        class="icon-btn"
-                        title=move || if theme.get() == Theme::Light {
-                            strings(lang.get()).nav_theme_dark.to_string()
-                        } else {
-                            strings(lang.get()).nav_theme_light.to_string()
-                        }
-                        on:click=move |_| store.toggle_theme()
-                    >
-                        {move || if theme.get() == Theme::Light {
-                            view! { <Icon name="moon"/> }.into_any()
-                        } else {
-                            view! { <Icon name="sun"/> }.into_any()
-                        }}
-                    </button>
                 </div>
             </div>
         </header>
@@ -182,6 +192,12 @@ pub fn ModalShell(
 ) -> impl IntoView {
     let body = children();
     let display = move || if open.get() { "grid" } else { "none" };
+    let esc_handle = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && open.try_get_untracked() == Some(true) {
+            on_close.run(());
+        }
+    });
+    on_cleanup(move || esc_handle.remove());
     view! {
         <div
             class="modal-backdrop"
@@ -213,6 +229,7 @@ fn apply_preset(config: &mut ByomConfig, preset: &ProviderPreset) {
         .first()
         .map(|model| model.id.clone())
         .unwrap_or_default();
+    config.prd_model.clear();
 }
 
 #[component]
@@ -245,30 +262,41 @@ pub fn ByomDrawer() -> impl IntoView {
         let list = providers.get_untracked();
         if let Some(preset) = list.iter().find(|preset| preset.id == id) {
             draft.update(|config| apply_preset(config, preset));
+            test_result.set(None);
         }
     };
 
+    let on_protocol = move |ev: web_sys::Event| {
+        let value = target_value(&ev);
+        draft.update(|config| config.protocol = value);
+        test_result.set(None);
+    };
     let on_model = move |ev: web_sys::Event| {
         let value = target_value(&ev);
         draft.update(|config| config.model = value);
+        test_result.set(None);
     };
     let on_prd_model = move |ev: web_sys::Event| {
         let value = target_value(&ev);
         draft.update(|config| config.prd_model = value);
+        test_result.set(None);
     };
     let on_base_url = move |ev: web_sys::Event| {
         let value = target_value(&ev);
         draft.update(|config| config.base_url = value);
+        test_result.set(None);
     };
     let on_api_key = move |ev: web_sys::Event| {
         let value = target_value(&ev);
         draft.update(|config| config.api_key = value);
+        test_result.set(None);
     };
 
     let test = move |_| {
         testing.set(true);
         test_result.set(None);
-        let candidate = draft.get_untracked();
+        let candidate = draft.get_untracked().normalized();
+        draft.set(candidate.clone());
         leptos::task::spawn_local(async move {
             match crate::api::test_llm(&candidate).await {
                 Ok(result) => test_result.set(Some(Ok(fill(
@@ -282,17 +310,44 @@ pub fn ByomDrawer() -> impl IntoView {
     };
 
     let save = move |_| {
-        store.save_byom(draft.get_untracked());
+        let normalized = draft.get_untracked().normalized();
+        draft.set(normalized.clone());
+        if !normalized.is_configured() {
+            let l = store.lang.get_untracked();
+            let reason = if normalized.base_url.is_empty() {
+                l.pick("Sila masukkan Base URL API.", "Please enter the API Base URL.")
+            } else if normalized.model.is_empty() {
+                l.pick("Sila masukkan nama model.", "Please enter a model name.")
+            } else {
+                l.pick(
+                    "Sila masukkan Kunci API untuk penyedia ini.",
+                    "Please enter an API key for this provider.",
+                )
+            };
+            test_result.set(Some(Err(reason.to_string())));
+            return;
+        }
+        store.save_byom(normalized);
         store.notify(strings(store.lang.get_untracked()).byom_saved);
         store.drawer_open.set(false);
     };
 
-    let model_options = move || {
+    let model_select = move || {
         let config = draft.get();
-        current_preset
+        let models = current_preset
             .get()
             .map(|preset| preset.models)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if models.is_empty() {
+            return ().into_any();
+        }
+        let has_current = models.iter().any(|m| m.id == config.model);
+        let custom_opt = (!has_current && !config.model.trim().is_empty()).then(|| {
+            let id = config.model.clone();
+            let label = id.clone();
+            view! { <option value=id selected=true>{label}</option> }
+        });
+        let options = models
             .into_iter()
             .map(|model| {
                 let selected = config.model == model.id;
@@ -302,7 +357,14 @@ pub fn ByomDrawer() -> impl IntoView {
                     </option>
                 }
             })
-            .collect_view()
+            .collect_view();
+        view! {
+            <select prop:value=move || draft.get().model on:change=on_model>
+                {options}
+                {custom_opt}
+            </select>
+        }
+        .into_any()
     };
 
     view! {
@@ -315,7 +377,7 @@ pub fn ByomDrawer() -> impl IntoView {
 
             <label class="field">
                 <span>{move || strings(lang.get()).byom_provider}</span>
-                <select on:change=on_provider>
+                <select prop:value=move || draft.get().provider on:change=on_provider>
                     {move || providers.get().into_iter().map(|preset| {
                         let selected = draft.get().provider == preset.id;
                         view! {
@@ -327,7 +389,7 @@ pub fn ByomDrawer() -> impl IntoView {
 
             <label class="field">
                 <span>{move || strings(lang.get()).byom_model}</span>
-                <select on:change=on_model>{model_options}</select>
+                {model_select}
                 <input
                     class="mono-input"
                     placeholder=move || strings(lang.get()).byom_custom_model
@@ -359,11 +421,23 @@ pub fn ByomDrawer() -> impl IntoView {
                 <input
                     class="mono-input"
                     type="password"
-                    autocomplete="off"
+                    autocomplete="new-password"
+                    placeholder=move || current_preset.get().map(|p| p.key_placeholder).unwrap_or_default()
                     prop:value=move || draft.get().api_key
                     on:input=on_api_key
                 />
             </label>
+
+            {move || (draft.get().provider == "custom").then(|| view! {
+                <label class="field">
+                    <span>{move || strings(lang.get()).byom_protocol}</span>
+                    <select prop:value=move || draft.get().protocol on:change=on_protocol>
+                        <option value="openai">"OpenAI-compatible (/chat/completions)"</option>
+                        <option value="anthropic">"Anthropic Messages (/messages)"</option>
+                        <option value="gemini">"Google Gemini (:generateContent)"</option>
+                    </select>
+                </label>
+            })}
 
             {move || current_preset.get().and_then(|preset| {
                 (!preset.docs_url.is_empty()).then(|| view! {
@@ -509,6 +583,22 @@ pub fn status_label(lang: Lang, status: &str) -> String {
 }
 
 /* ------------------------------ misc widgets ----------------------------- */
+
+#[component]
+pub fn ErrorAlert(#[prop(into)] message: String) -> impl IntoView {
+    let store = use_store();
+    view! {
+        <div class="alert error">
+            <Icon name="alert"/>
+            <div class="alert-body">
+                <p>{message}</p>
+                <button type="button" class="link" on:click=move |_| store.drawer_open.set(true)>
+                    {move || strings(store.lang.get()).q_error_byom}
+                </button>
+            </div>
+        </div>
+    }
+}
 
 #[component]
 pub fn SectionHeader(

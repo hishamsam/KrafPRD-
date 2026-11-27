@@ -5,9 +5,9 @@ use crate::i18n::{strings, T};
 use crate::types::*;
 use crate::utils::*;
 
-const LANG_KEY: &str = "speckraf_lang";
-const THEME_KEY: &str = "speckraf_theme";
-const BYOM_KEY: &str = "speckraf_byom_v1";
+const LANG_KEY: &str = "krafprd_lang";
+const THEME_KEY: &str = "krafprd_theme";
+const BYOM_KEY: &str = "krafprd_byom_v1";
 
 #[derive(Clone, Copy)]
 pub struct AppStore {
@@ -53,6 +53,34 @@ impl AppStore {
     #[allow(dead_code)]
     pub fn t(&self) -> &'static T {
         strings(self.lang.get_untracked())
+    }
+
+    pub fn is_llm_ready(&self) -> bool {
+        self.byom.get().is_configured()
+            || self
+                .server_default
+                .get()
+                .map(|s| s.configured)
+                .unwrap_or(false)
+    }
+
+    pub fn effective_byom(&self) -> ByomConfig {
+        let cfg = self.byom.get_untracked().normalized();
+        if cfg.is_configured() {
+            return cfg;
+        }
+        if self
+            .server_default
+            .get_untracked()
+            .map(|s| s.configured)
+            .unwrap_or(false)
+        {
+            return ByomConfig {
+                use_server_default: true,
+                ..ByomConfig::default()
+            };
+        }
+        cfg
     }
 
     pub fn ensure_llm_ready(&self) -> bool {
@@ -106,8 +134,7 @@ impl AppStore {
     }
 
     pub fn save_byom(&self, config: ByomConfig) {
-        let mut normalized = config;
-        normalized.use_server_default = false;
+        let normalized = config.normalized();
         self.byom.set(normalized.clone());
         if let Ok(raw) = serde_json::to_string(&normalized) {
             storage_set(BYOM_KEY, &raw);
@@ -128,6 +155,14 @@ impl AppStore {
 
     pub fn active_display_name(&self) -> String {
         let config = self.byom.get();
+        if !config.is_configured() {
+            if let Some(server) = self.server_default.get().filter(|s| s.configured) {
+                if !server.model.trim().is_empty() {
+                    return server.model;
+                }
+                return "Server default".into();
+            }
+        }
         if config.use_server_default {
             return "Server default".into();
         }

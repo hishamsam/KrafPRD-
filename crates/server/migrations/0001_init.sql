@@ -1,4 +1,4 @@
--- SpecKraf initial schema. Idempotent so it can adopt databases created by the
+-- KrafPRD initial schema. Idempotent so it can adopt databases created by the
 -- legacy Node.js server without destroying existing data.
 PRAGMA journal_mode = WAL;
 

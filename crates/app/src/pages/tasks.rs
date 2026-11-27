@@ -4,6 +4,7 @@ use leptos_router::hooks::use_params_map;
 use crate::components::*;
 use crate::i18n::{fill, strings};
 use crate::icons::Icon;
+use krafprd_markdown::render_inline;
 use crate::pages::prd::{
     group_tasks, resolve_task_feature, set_task_status_optimistic, split_task_scope,
     tasks_to_markdown, toggle_task,
@@ -105,7 +106,7 @@ pub fn TasksWorkspace() -> impl IntoView {
                 return;
             }
             let id = plan_id.get_untracked();
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             generating.set(true);
             error.set(None);
             leptos::task::spawn_local(async move {
@@ -114,10 +115,10 @@ pub fn TasksWorkspace() -> impl IntoView {
                         let tasks_signal = tasks;
                         let finished = generating;
                         let id_done = id.clone();
-                        if let Ok(source) = crate::api::subscribe_generation(
+                        match crate::api::subscribe_generation(
                             &id,
                             move |job| {
-                                if job.status == "done" || job.status == "error" {
+                                if job.status == "done" || job.status == "error" || job.status == "idle" {
                                     finished.set(false);
                                     if let Some(message) = job.error {
                                         error.set(Some(message));
@@ -141,11 +142,17 @@ pub fn TasksWorkspace() -> impl IntoView {
                             },
                             move |incoming| tasks_signal.set(incoming),
                         ) {
-                            active_stream.update_value(|slot| {
-                                if let Some(prev) = slot.replace(source) {
-                                    prev.close();
-                                }
-                            });
+                            Ok(source) => {
+                                active_stream.update_value(|slot| {
+                                    if let Some(prev) = slot.replace(source) {
+                                        prev.close();
+                                    }
+                                });
+                            }
+                            Err(message) => {
+                                error.set(Some(message));
+                                generating.set(false);
+                            }
                         }
                     }
                     Err(message) => {
@@ -183,7 +190,26 @@ pub fn TasksWorkspace() -> impl IntoView {
 
     let board = move || {
             let all = filtered_tasks.get();
+            let full_list = tasks.get();
+            let order_by_id: std::collections::HashMap<String, usize> = full_list
+                .iter()
+                .enumerate()
+                .map(|(idx, t)| (t.id.clone(), idx + 1))
+                .collect();
             let current_payload = payload.get();
+            let feat_code_by_name: std::collections::HashMap<String, String> = current_payload
+                .plan
+                .roadmap
+                .as_ref()
+                .map(|rm| {
+                    rm.features
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| (f.name.trim().to_lowercase(), format!("F{}", i + 1)))
+                        .collect()
+                })
+                .unwrap_or_default();
+
             COLUMNS
                 .into_iter()
                 .map(|(status, ms, en)| {
@@ -194,6 +220,8 @@ pub fn TasksWorkspace() -> impl IntoView {
                         .collect();
                     let count = items.len();
                     let payload_col = current_payload.clone();
+                    let order_map_col = order_by_id.clone();
+                    let code_map_col = feat_code_by_name.clone();
                     view! {
                         <div
                             class=move || if drag_col.get() == Some(status) { "board-column drag-over" } else { "board-column" }
@@ -218,17 +246,35 @@ pub fn TasksWorkspace() -> impl IntoView {
                             }
                         >
                             <div class="board-column-head">
-                                <span>{move || lang.get().pick(ms, en)}</span>
+                                <span class="board-col-title">
+                                    <span class=format!("col-dot col-{status}") aria-hidden="true"></span>
+                                    <span>{move || lang.get().pick(ms, en)}</span>
+                                </span>
                                 <span class="badge subtle">{count}</span>
                             </div>
                             <div class="board-column-body">
+                                {(count == 0).then(|| view! {
+                                    <div class="board-empty">
+                                        <span>
+                                            {move || match status {
+                                                "in_progress" => strings(lang.get()).tasks_empty_progress,
+                                                "done" => strings(lang.get()).tasks_empty_done,
+                                                _ => strings(lang.get()).tasks_empty_todo,
+                                            }}
+                                        </span>
+                                    </div>
+                                })}
                                 {items.into_iter().map(|task| {
                                     let id_drag = task.id.clone();
                                     let id_prev = task.id.clone();
                                     let id_next = task.id.clone();
                                     let id_done = task.id.clone();
+                                    let seq_num = order_map_col.get(&task.id).copied().unwrap_or(0);
                                     let task_status = task.status.clone();
                                     let feat_label = resolve_task_feature(&payload_col, &task).map(|(_, n)| n);
+                                    let feat_code = feat_label
+                                        .as_ref()
+                                        .and_then(|n| code_map_col.get(&n.trim().to_lowercase()).cloned());
                                     let task_for_prompt = task.clone();
                                     let feat_for_prompt = feat_label.clone();
                                     let payload_for_prompt = payload_col.clone();
@@ -238,10 +284,18 @@ pub fn TasksWorkspace() -> impl IntoView {
                                         .map(split_task_scope)
                                         .unwrap_or((None, String::new()));
                                     let expanded = RwSignal::new(false);
-                                    let is_long = clean_desc.chars().count() > 210;
+                                    let is_long = clean_desc.chars().count() > 175;
+                                    let rendered_desc = render_inline(&clean_desc);
+                                    let scope_label = sub_tag.clone().or_else(|| feat_label.clone());
+                                    let full_crumb = match (&feat_label, &sub_tag) {
+                                        (Some(f), Some(s)) => format!("{f} · {s}"),
+                                        (Some(f), None) => f.clone(),
+                                        (None, Some(s)) => s.clone(),
+                                        (None, None) => String::new(),
+                                    };
                                     view! {
                                         <div
-                                            class="task-card"
+                                            class=format!("task-card status-{task_status}")
                                             draggable="true"
                                             on:dragstart=move |_| dragging_id.set(Some(id_drag.clone()))
                                             on:dragend=move |_| {
@@ -250,25 +304,29 @@ pub fn TasksWorkspace() -> impl IntoView {
                                             }
                                         >
                                             <div class="task-card-head">
-                                                <div class="task-badges">
-                                                    <span class="badge subtle">
-                                                        {move || feat_label.clone().unwrap_or_else(|| strings(lang.get()).tasks_general.to_string())}
-                                                    </span>
-                                                    {sub_tag.map(|sub| view! {
-                                                        <span class="badge subtle">{sub}</span>
+                                                <div class="task-meta-crumb" title=full_crumb>
+                                                    {feat_code.map(|code| view! {
+                                                        <span class="task-fcode">{code}</span>
                                                     })}
+                                                    <span class="task-scope-text">
+                                                        {move || scope_label.clone().unwrap_or_else(|| strings(lang.get()).tasks_general.to_string())}
+                                                    </span>
                                                 </div>
+                                                {(seq_num > 0).then(|| view! {
+                                                    <span class="task-seq">{format!("#{seq_num:02}")}</span>
+                                                })}
                                             </div>
-                                            <strong>{task.title.clone()}</strong>
+                                            <strong class="task-card-title">{task.title.clone()}</strong>
                                             {(!clean_desc.is_empty()).then(|| view! {
                                                 <div class="task-desc-wrap">
-                                                    <p class=move || if is_long && !expanded.get() { "muted small task-desc clamped" } else { "muted small task-desc" }>
-                                                        {clean_desc}
-                                                    </p>
+                                                    <p
+                                                        class=move || if is_long && !expanded.get() { "muted small task-desc clamped" } else { "muted small task-desc" }
+                                                        inner_html=rendered_desc.clone()
+                                                    ></p>
                                                     {is_long.then(|| view! {
                                                         <button
                                                             type="button"
-                                                            class="link subtle small"
+                                                            class="link subtle small task-expand-btn"
                                                             on:click=move |_| expanded.update(|v| *v = !*v)
                                                         >
                                                             {move || if expanded.get() {
@@ -280,28 +338,33 @@ pub fn TasksWorkspace() -> impl IntoView {
                                                     })}
                                                 </div>
                                             })}
-                                            <div class="task-card-actions">
+                                            <div class="task-card-foot">
+                                                <div class="task-status-group" role="group">
+                                                    <button
+                                                        type="button"
+                                                        class=if task_status == "todo" { "task-status-btn active" } else { "task-status-btn" }
+                                                        on:click=move |_| move_task.run((id_prev.clone(), "todo"))
+                                                    >
+                                                        {move || strings(lang.get()).tasks_move_todo}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class=if task_status == "in_progress" { "task-status-btn active" } else { "task-status-btn" }
+                                                        on:click=move |_| move_task.run((id_next.clone(), "in_progress"))
+                                                    >
+                                                        {move || strings(lang.get()).tasks_move_progress}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class=if task_status == "done" { "task-status-btn active done" } else { "task-status-btn" }
+                                                        on:click=move |_| move_task.run((id_done.clone(), "done"))
+                                                    >
+                                                        {move || strings(lang.get()).tasks_move_done}
+                                                    </button>
+                                                </div>
                                                 <button
-                                                    class=if task_status == "todo" { "btn ghost xs active" } else { "btn ghost xs" }
-                                                    on:click=move |_| move_task.run((id_prev.clone(), "todo"))
-                                                >
-                                                    {move || strings(lang.get()).tasks_move_todo}
-                                                </button>
-                                                <button
-                                                    class=if task_status == "in_progress" { "btn ghost xs active" } else { "btn ghost xs" }
-                                                    on:click=move |_| move_task.run((id_next.clone(), "in_progress"))
-                                                >
-                                                    {move || strings(lang.get()).tasks_move_progress}
-                                                </button>
-                                                <button
-                                                    class=if task_status == "done" { "btn ghost xs active" } else { "btn ghost xs" }
-                                                    on:click=move |_| move_task.run((id_done.clone(), "done"))
-                                                >
-                                                    <Icon name="check" size=12/>
-                                                    {move || strings(lang.get()).tasks_move_done}
-                                                </button>
-                                                <button
-                                                    class="btn ghost xs"
+                                                    type="button"
+                                                    class="btn ghost xs task-copy-btn"
                                                     on:click=move |_| {
                                                         let prompt = build_task_prompt(
                                                             &task_for_prompt,
@@ -329,19 +392,36 @@ pub fn TasksWorkspace() -> impl IntoView {
 
     let list = {
         move || {
-            let grouped = group_tasks(&payload.get(), &filtered_tasks.get(), lang.get());
+            let cur_payload = payload.get();
+            let grouped = group_tasks(&cur_payload, &filtered_tasks.get(), lang.get());
             grouped
                 .into_iter()
                 .map(|(heading, items)| {
+                    let group_count = items.len();
+                    let payload_group = cur_payload.clone();
                     view! {
                         <div class="task-group">
-                            <h4>{heading}</h4>
+                            <div class="task-group-head">
+                                <h4>{heading.clone()}</h4>
+                                <span class="badge subtle">{group_count}</span>
+                            </div>
                             <ul class="task-list wide">
                                 {items.into_iter().map(|task| {
                                     let done = task.status == "done";
                                     let class = if done { "task-item done" } else { "task-item" };
                                     let task_for_click = task.clone();
+                                    let task_todo = task.clone();
+                                    let task_prog = task.clone();
+                                    let task_done = task.clone();
+                                    let task_prompt = task.clone();
+                                    let payload_prompt = payload_group.clone();
+                                    let feat_for_prompt = heading.clone();
                                     let status = task.status.clone();
+                                    let (sub_tag, clean_desc) = task
+                                        .description
+                                        .as_deref()
+                                        .map(split_task_scope)
+                                        .unwrap_or((None, String::new()));
                                     view! {
                                         <li class=class>
                                             <button class="task-check" on:click=move |_| {
@@ -350,11 +430,60 @@ pub fn TasksWorkspace() -> impl IntoView {
                                                 {done.then(|| view! { <Icon name="check" size=12/> })}
                                             </button>
                                             <div class="task-body">
-                                                <strong>{task.title.clone()}</strong>
-                                                {task.description.clone().map(|description| view! {
-                                                    <p class="muted small">{description}</p>
+                                                <div class="task-body-top">
+                                                    <strong class="task-item-title">{task.title.clone()}</strong>
+                                                    {sub_tag.map(|sub| view! {
+                                                        <span class="badge subtle">{sub}</span>
+                                                    })}
+                                                </div>
+                                                {(!clean_desc.is_empty()).then(|| {
+                                                    let html = render_inline(&clean_desc);
+                                                    view! {
+                                                        <p class="muted small task-desc-inline" inner_html=html></p>
+                                                    }
                                                 })}
-                                                <span class="badge subtle">{status}</span>
+                                                <div class="task-item-foot">
+                                                    <div class="task-status-group" role="group">
+                                                        <button
+                                                            type="button"
+                                                            class=if status == "todo" { "task-status-btn active" } else { "task-status-btn" }
+                                                            on:click=move |_| set_task_status_optimistic(tasks, &task_todo, "todo", error)
+                                                        >
+                                                            {move || strings(lang.get()).tasks_status_todo}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class=if status == "in_progress" { "task-status-btn active" } else { "task-status-btn" }
+                                                            on:click=move |_| set_task_status_optimistic(tasks, &task_prog, "in_progress", error)
+                                                        >
+                                                            {move || strings(lang.get()).tasks_status_progress}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class=if status == "done" { "task-status-btn active done" } else { "task-status-btn" }
+                                                            on:click=move |_| set_task_status_optimistic(tasks, &task_done, "done", error)
+                                                        >
+                                                            {move || strings(lang.get()).tasks_status_done}
+                                                        </button>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        class="btn ghost xs task-copy-btn"
+                                                        on:click=move |_| {
+                                                            let prompt = build_task_prompt(
+                                                                &task_prompt,
+                                                                Some(feat_for_prompt.as_str()),
+                                                                &payload_prompt,
+                                                                lang.get_untracked(),
+                                                            );
+                                                            copy_to_clipboard(&prompt);
+                                                            store.notify(strings(lang.get_untracked()).common_copied);
+                                                        }
+                                                    >
+                                                        <Icon name="copy" size=12/>
+                                                        {move || strings(lang.get()).tasks_copy_prompt}
+                                                    </button>
+                                                </div>
                                             </div>
                                         </li>
                                     }
@@ -373,6 +502,18 @@ pub fn TasksWorkspace() -> impl IntoView {
             return ().into_any();
         }
         let current_payload = payload.get();
+        let feat_code_by_name: std::collections::HashMap<String, String> = current_payload
+            .plan
+            .roadmap
+            .as_ref()
+            .map(|rm| {
+                rm.features
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (f.name.trim().to_lowercase(), format!("F{}", i + 1)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut counts_by_key: std::collections::HashMap<String, (String, usize)> =
             std::collections::HashMap::new();
         let mut ordered_keys: Vec<String> = Vec::new();
@@ -398,10 +539,12 @@ pub fn TasksWorkspace() -> impl IntoView {
                     class=move || if selected_feature.get() == "__all__" { "filter-pill active" } else { "filter-pill" }
                     on:click=move |_| selected_feature.set("__all__".into())
                 >
-                    {move || format!("{} ({})", strings(lang.get()).tasks_all_features, total)}
+                    <span>{move || strings(lang.get()).tasks_all_features}</span>
+                    <span class="filter-pill-count">{total}</span>
                 </button>
                 {ordered_keys.into_iter().filter_map(|key| {
                     let (name, count) = counts_by_key.remove(&key)?;
+                    let code = feat_code_by_name.get(&name.trim().to_lowercase()).cloned();
                     let fid = key.clone();
                     let fid_class = key;
                     Some(view! {
@@ -409,7 +552,9 @@ pub fn TasksWorkspace() -> impl IntoView {
                             class=move || if selected_feature.get() == fid_class { "filter-pill active" } else { "filter-pill" }
                             on:click=move |_| selected_feature.set(fid.clone())
                         >
-                            {format!("{name} ({count})")}
+                            {code.map(|c| view! { <span class="filter-pill-code">{c}</span> })}
+                            <span>{name}</span>
+                            <span class="filter-pill-count">{count}</span>
                         </button>
                     })
                 }).collect_view()}
@@ -418,7 +563,8 @@ pub fn TasksWorkspace() -> impl IntoView {
                         class=move || if selected_feature.get() == "__general__" { "filter-pill active" } else { "filter-pill" }
                         on:click=move |_| selected_feature.set("__general__".into())
                     >
-                        {move || format!("{} ({})", strings(lang.get()).tasks_general, general_count)}
+                        <span>{move || strings(lang.get()).tasks_general}</span>
+                        <span class="filter-pill-count">{general_count}</span>
                     </button>
                 })}
             </div>
@@ -501,7 +647,9 @@ pub fn TasksWorkspace() -> impl IntoView {
             </div>
 
             {move || error.get().map(|message| view! {
-                <p class="alert error"><Icon name="alert"/>" "{message}</p>
+                <div class="tasks-tab wide-tab" style="padding-bottom:0">
+                    <ErrorAlert message=message/>
+                </div>
             })}
 
             <Show when=move || loading.get()>
@@ -574,7 +722,7 @@ pub fn TasksWorkspace() -> impl IntoView {
                         &tasks.get_untracked(),
                         &strings(store.lang.get_untracked()).prd_tasks_title,
                     );
-                    download_text("speckraf-tasks.md", &markdown, "text/markdown");
+                    download_text("krafprd-tasks.md", &markdown, "text/markdown");
                 }>
                     <Icon name="download"/>{move || strings(lang.get()).tasks_download}
                 </button>
@@ -651,7 +799,7 @@ fn build_batch_prompt(tasks: &[GeneratedTask], payload: &PlanPayload, lang: Lang
         "Rujukan Penuh"
     };
     let mut lines = vec![
-        format!("# SpecKraf Task Backlog — {title}"),
+        format!("# KrafPRD Task Backlog — {title}"),
         format!(
             "{label}: `curl -fsSL {origin}/api/plan/{}/agent-handoff?context7=1`",
             payload.plan.id

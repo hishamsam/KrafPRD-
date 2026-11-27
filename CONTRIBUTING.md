@@ -1,6 +1,6 @@
-# Contributing to SpecKraf
+# Contributing to KrafPRD
 
-Thanks for helping improve SpecKraf. The current implementation is full-stack Rust; the original Node/React code lives in `legacy/` for reference only and is not built or maintained.
+Thanks for helping improve KrafPRD. The current implementation is full-stack Rust; the original Node/React code lives in `legacy/` for reference only and is not built or maintained.
 
 ## Setup
 

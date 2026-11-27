@@ -205,7 +205,7 @@ pub fn render_mermaid() {
             });
             if let Ok(value) = js_sys::Reflect::get(
                 &js_sys::global(),
-                &JsValue::from_str("__speckrafRenderMermaid"),
+                &JsValue::from_str("__krafprdRenderMermaid"),
             ) {
                 if let Some(func) = value.dyn_ref::<js_sys::Function>() {
                     let _ = func.call0(&JsValue::NULL);

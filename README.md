@@ -1,6 +1,6 @@
-# SpecKraf
+# KrafPRD
 
-**SpecKraf** is an open-source (MIT) **Bring Your Own Model (BYOM)** specification studio that turns a rough product idea into a structured tech stack, discovery answers, an interactive feature blueprint, an implementation-ready PRD, and actionable engineering tasks — strictly in **Bahasa Melayu (`ms`)** and **English (`en`)**.
+**KrafPRD** is an open-source (MIT) **Bring Your Own Model (BYOM)** specification studio that turns a rough product idea into a structured tech stack, discovery answers, an interactive feature blueprint, an implementation-ready PRD, and actionable engineering tasks — strictly in **Bahasa Melayu (`ms`)** and **English (`en`)**.
 
 ```
 Idea  →  Tech Stack  →  Discovery Questions  →  Feature Blueprint  →  PRD (+ AI Chat Revise & Tasks)
@@ -61,14 +61,14 @@ Environment variables (all optional):
 | --- | --- | --- |
 | `PORT` | `8787` | API listen port |
 | `DATA_DIR` | `./data` | Directory for `prd.sqlite` |
-| `SPECKRAF_STATIC_DIR` | `crates/app/dist` | Built SPA directory served by Axum |
+| `KRAFPRD_STATIC_DIR` | `crates/app/dist` | Built SPA directory served by Axum |
 | `LLM_PROVIDER` | `openai` | Fallback provider when BYOM is not configured |
 | `LLM_PROTOCOL` | from preset | `openai`, `anthropic` or `gemini` |
 | `OPENAI_BASE_URL` | from preset | Fallback API base URL |
 | `OPENAI_API_KEY` | empty | Fallback API key |
 | `OPENAI_MODEL` | preset default | Fallback primary model |
 | `OPENAI_PRD_MODEL` | `OPENAI_MODEL` | Fallback PRD writer model |
-| `SPECKRAF_MOCK_UPSTREAM` | unset | Dev-only proxy target for `/api/mock/*` (E2E) |
+| `KRAFPRD_MOCK_UPSTREAM` | unset | Dev-only proxy target for `/api/mock/*` (E2E) |
 
 To reuse a database created by the legacy Node server, start with `DATA_DIR=./legacy/server/data`. The SQLx migration is idempotent and adds any missing columns.
 
@@ -90,7 +90,7 @@ For a quick API-only check with the mock model:
 
 ```bash
 python3 scripts/mock_llm.py &
-SPECKRAF_MOCK_UPSTREAM=http://127.0.0.1:8899 npm start &
+KRAFPRD_MOCK_UPSTREAM=http://127.0.0.1:8899 npm start &
 bash scripts/smoke.sh
 ```
 

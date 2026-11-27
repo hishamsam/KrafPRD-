@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full pipeline smoke test against the running SpecKraf server + mock LLM.
+# Full pipeline smoke test against the running KrafPRD server + mock LLM.
 set -euo pipefail
 B=${B:-http://localhost:8799/api}
 BYOM='{"useServerDefault":false,"provider":"openai","protocol":"openai","baseUrl":"http://127.0.0.1:8899/v1","apiKey":"sk-mock","model":"mock-large","prdModel":"mock-prd","requiresKey":true}'

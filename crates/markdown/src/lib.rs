@@ -56,6 +56,28 @@ fn push_inline(out: &mut String, text: &str) {
     let mut i = 0usize;
 
     while i < bytes.len() {
+        // Convert inline `<br>`, `<br/>`, `<br />` inside table cells/lists to clean line breaks
+        // while keeping all other raw HTML tags strictly escaped.
+        if bytes[i] == b'<' {
+            let lower_rem = text[i..].get(..6).unwrap_or(&text[i..]).to_ascii_lowercase();
+            for tag in ["<br/>", "<br />", "<br>"] {
+                if lower_rem.starts_with(tag) {
+                    out.push_str("<br/>");
+                    i += tag.len();
+                    break;
+                }
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            if text.as_bytes().get(i) != Some(&b'<')
+                || text[i..].to_ascii_lowercase().starts_with("<br")
+            {
+                if text.as_bytes().get(i) != Some(&b'<') {
+                    continue;
+                }
+            }
+        }
         match bytes[i] {
             b'`' => {
                 if let Some(rel) = text[i + 1..].find('`') {
@@ -100,14 +122,26 @@ fn push_inline(out: &mut String, text: &str) {
                 }
             }
             b'_' => {
-                if let Some(rel) = text[i + 1..].find('_') {
-                    let inner = &text[i + 1..i + 1 + rel];
-                    if !inner.trim().is_empty() && !inner.contains(' ') {
-                        out.push_str("<em>");
-                        push_inline(out, inner);
-                        out.push_str("</em>");
-                        i += 1 + rel + 1;
-                        continue;
+                let prev_alnum = i > 0
+                    && text[..i]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric());
+                if !prev_alnum {
+                    if let Some(rel) = text[i + 1..].find('_') {
+                        let close = i + 1 + rel;
+                        let next_alnum = text[close + 1..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_alphanumeric());
+                        let inner = &text[i + 1..close];
+                        if !next_alnum && !inner.trim().is_empty() && !inner.contains(' ') {
+                            out.push_str("<em>");
+                            push_inline(out, inner);
+                            out.push_str("</em>");
+                            i = close + 1;
+                            continue;
+                        }
                     }
                 }
             }
@@ -154,6 +188,10 @@ fn push_inline(out: &mut String, text: &str) {
     }
 }
 
+pub fn render_inline(text: &str) -> String {
+    inline(text)
+}
+
 fn inline(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     push_inline(&mut out, text);
@@ -171,16 +209,45 @@ fn is_table_separator(line: &str) -> bool {
 }
 
 fn split_row(line: &str) -> Vec<String> {
-    let trimmed = line.trim().trim_start_matches('|').trim_end_matches('|');
-    trimmed
-        .split('|')
-        .map(|cell| cell.trim().to_string())
-        .collect()
+    let trimmed = line.trim();
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = if trimmed.ends_with('|') && !trimmed.ends_with("\\|") {
+        &trimmed[..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut in_code = false;
+    let mut chars = trimmed.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            chars.next();
+            cur.push('|');
+            continue;
+        }
+        if ch == '`' {
+            in_code = !in_code;
+            cur.push(ch);
+            continue;
+        }
+        if ch == '|' && !in_code {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+            continue;
+        }
+        cur.push(ch);
+    }
+    cells.push(cur.trim().to_string());
+    cells
 }
 
 fn render_table(lines: &[&str]) -> String {
     let mut out = String::from("<div class=\"md-table\"><table>");
     let header = split_row(lines.first().copied().unwrap_or(""));
+    let col_count = header.len().max(1);
     out.push_str("<thead><tr>");
     for cell in &header {
         out.push_str(&format!("<th>{}</th>", inline(cell)));
@@ -191,7 +258,18 @@ fn render_table(lines: &[&str]) -> String {
             continue;
         }
         out.push_str("<tr>");
-        for cell in split_row(row) {
+        let mut cells = split_row(row);
+        if cells.len() > col_count {
+            let tail = cells.split_off(col_count - 1).join(" | ");
+            if let Some(last) = cells.last_mut() {
+                last.push_str(" | ");
+                last.push_str(&tail);
+            }
+        }
+        while cells.len() < col_count {
+            cells.push(String::new());
+        }
+        for cell in cells {
             out.push_str(&format!("<td>{}</td>", inline(&cell)));
         }
         out.push_str("</tr>");
@@ -358,25 +436,42 @@ pub fn render_markdown(markdown: &str) -> String {
             continue;
         }
 
-        // Lists (with nesting by indentation)
-        if trimmed.starts_with("- ")
-            || trimmed.starts_with("* ")
-            || trimmed.starts_with("+ ")
-            || is_ordered_item(trimmed)
-        {
+        // Lists (with nesting by indentation and loose-list blank line continuity)
+        if is_bullet_item(trimmed) || is_ordered_item(trimmed) {
             let mut items: Vec<(usize, bool, String)> = Vec::new();
             while i < lines.len() {
                 let current = lines[i];
                 let current_trimmed = current.trim_start();
                 if current_trimmed.is_empty() {
+                    // Look ahead across blank lines: if the next non-empty line is
+                    // another list item, keep the list contiguous so `<ol>` numbering
+                    // does not reset to `1.` on loose Markdown lists.
+                    let mut next_non_empty = i + 1;
+                    while next_non_empty < lines.len() && lines[next_non_empty].trim().is_empty() {
+                        next_non_empty += 1;
+                    }
+                    if next_non_empty < lines.len() {
+                        let peek = lines[next_non_empty].trim_start();
+                        if is_bullet_item(peek) || is_ordered_item(peek) {
+                            i = next_non_empty;
+                            continue;
+                        }
+                    }
                     break;
                 }
-                let indent = current.len() - current_trimmed.len();
-                let level = indent / 2;
-                if current_trimmed.starts_with("- ")
-                    || current_trimmed.starts_with("* ")
-                    || current_trimmed.starts_with("+ ")
-                {
+                let indent = current
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .map(|c| if c == '\t' { 2 } else { 1 })
+                    .sum::<usize>();
+                let level = if indent == 0 {
+                    0
+                } else if indent <= 3 {
+                    1
+                } else {
+                    2
+                };
+                if is_bullet_item(current_trimmed) {
                     items.push((
                         level,
                         false,
@@ -388,6 +483,11 @@ pub fn render_markdown(markdown: &str) -> String {
                         .map(|(_, rest)| rest.trim().to_string())
                         .unwrap_or_default();
                     items.push((level, true, text));
+                } else if indent >= 2 && !items.is_empty() && !current_trimmed.starts_with('#') && !current_trimmed.starts_with("```") {
+                    if let Some((_, _, prev_text)) = items.last_mut() {
+                        prev_text.push(' ');
+                        prev_text.push_str(current_trimmed.trim());
+                    }
                 } else {
                     break;
                 }
@@ -424,6 +524,10 @@ pub fn render_markdown(markdown: &str) -> String {
     }
 
     out
+}
+
+fn is_bullet_item(line: &str) -> bool {
+    line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ")
 }
 
 fn is_ordered_item(line: &str) -> bool {
@@ -551,5 +655,22 @@ mod tests {
         assert_eq!(outline.len(), 2);
         assert_eq!(outline[1].text, "Dua");
         assert_eq!(outline[1].level, 2);
+    }
+
+    #[test]
+    fn preserves_pipes_in_code_spans_and_loose_ordered_lists() {
+        let md = "1. Langkah satu\n\n2. Langkah dua\n\n| ID | Status |\n| --- | --- |\n| **API-1** | `200 | 409` <br/> Sedia |\n";
+        let html = render_markdown(md);
+        assert!(html.contains("<ol><li>Langkah satu</li><li>Langkah dua</li></ol>"));
+        assert!(html.contains("<code>200 | 409</code> <br/> Sedia"));
+    }
+
+    #[test]
+    fn preserves_intraword_underscores_in_identifiers() {
+        let html = render_inline("Medan (id, owner_id, ip_address) dan kod SSH_UNREACHABLE/SSH_AUTH_FAILED serta _penting_.");
+        assert!(html.contains("owner_id, ip_address"));
+        assert!(html.contains("SSH_UNREACHABLE/SSH_AUTH_FAILED"));
+        assert!(!html.contains("<em>UNREACHABLE"));
+        assert!(html.contains("<em>penting</em>"));
     }
 }

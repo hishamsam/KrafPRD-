@@ -1,8 +1,9 @@
 use leptos::prelude::*;
+use krafprd_markdown::render_inline;
 use serde_json::{json, Value};
 
 use crate::components::*;
-use crate::i18n::{category_label, strings};
+use crate::i18n::{category_label, fill, strings};
 use crate::icons::Icon;
 use crate::pages::wizard::{save_and_goto, use_plan, StepperFooter};
 use crate::store::use_store;
@@ -16,29 +17,50 @@ pub fn QuestionsStep() -> impl IntoView {
     let lang = ctx.lang;
     let plan_id = ctx.plan_id.clone();
 
-    let initial_qa = payload.get_untracked().plan.question_answers;
+    let initial_payload = payload.get_untracked();
+    let initial_qa = initial_payload.plan.question_answers;
     let answers = RwSignal::new(initial_qa.answers.clone());
     let questions = RwSignal::new(initial_qa.questions.clone());
+    let attachments = RwSignal::new(initial_payload.attachments.clone());
+    let rag_meta = RwSignal::new(Option::<crate::types::RagMeta>::None);
     let generating = RwSignal::new(false);
+    let following_up = RwSignal::new(false);
+    let searching_web = RwSignal::new(false);
     let saving = RwSignal::new(false);
     let error = RwSignal::new(Option::<String>::None);
 
-    // Load or generate discovery questions on first visit.
+    // Load RAG status if questions already exist, or generate RAG-grounded discovery questions on first visit.
     Effect::new({
         let plan_id = plan_id.clone();
         move |_| {
-            if !questions.get_untracked().is_empty() || generating.get_untracked() {
+            if !questions.get_untracked().is_empty() {
+                if rag_meta.get_untracked().is_none() {
+                    let plan_id_rag = plan_id.clone();
+                    leptos::task::spawn_local(async move {
+                        if let Ok(meta) = crate::api::get_plan_rag(&plan_id_rag).await {
+                            rag_meta.set(Some(meta));
+                        }
+                    });
+                }
+                return;
+            }
+            if generating.get_untracked() {
                 return;
             }
             if !store.ensure_llm_ready() {
                 return;
             }
             let plan_id = plan_id.clone();
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             generating.set(true);
             leptos::task::spawn_local(async move {
-                match crate::api::generate_questions(&plan_id, &byom).await {
-                    Ok(list) => questions.set(list),
+                match crate::api::generate_questions_with_mode(&plan_id, &byom, false).await {
+                    Ok((list, meta)) => {
+                        questions.set(list);
+                        if meta.is_some() {
+                            rag_meta.set(meta);
+                        }
+                    }
                     Err(message) => error.set(Some(message)),
                 }
                 generating.set(false);
@@ -64,22 +86,111 @@ pub fn QuestionsStep() -> impl IntoView {
     let regenerate = {
         let plan_id = plan_id.clone();
         move |_| {
-            if generating.get_untracked() || !store.ensure_llm_ready() {
+            if generating.get_untracked() || following_up.get_untracked() || !store.ensure_llm_ready() {
                 return;
             }
             let plan_id = plan_id.clone();
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             generating.set(true);
             error.set(None);
             leptos::task::spawn_local(async move {
-                match crate::api::generate_questions(&plan_id, &byom).await {
-                    Ok(list) => {
+                match crate::api::generate_questions_with_mode(&plan_id, &byom, false).await {
+                    Ok((list, meta)) => {
                         questions.set(list);
                         answers.set(Default::default());
+                        if meta.is_some() {
+                            rag_meta.set(meta);
+                        }
                     }
                     Err(message) => error.set(Some(message)),
                 }
                 generating.set(false);
+            });
+        }
+    };
+
+    let generate_followup = {
+        let plan_id = plan_id.clone();
+        move |_| {
+            if generating.get_untracked() || following_up.get_untracked() || !store.ensure_llm_ready() {
+                return;
+            }
+            let plan_id = plan_id.clone();
+            let byom = store.effective_byom();
+            let cur_q = questions.get_untracked();
+            let cur_a = answers.get_untracked();
+            following_up.set(true);
+            error.set(None);
+            leptos::task::spawn_local(async move {
+                let body = json!({ "questionAnswers": { "questions": cur_q, "answers": cur_a } });
+                let _ = crate::api::update_plan(&plan_id, &body).await;
+                match crate::api::generate_questions_with_mode(&plan_id, &byom, true).await {
+                    Ok((list, meta)) => {
+                        questions.set(list);
+                        if meta.is_some() {
+                            rag_meta.set(meta);
+                        }
+                    }
+                    Err(message) => error.set(Some(message)),
+                }
+                following_up.set(false);
+            });
+        }
+    };
+
+    let on_search_web = {
+        let plan_id = plan_id.clone();
+        move |_| {
+            if searching_web.get_untracked() || generating.get_untracked() {
+                return;
+            }
+            let plan_id = plan_id.clone();
+            searching_web.set(true);
+            error.set(None);
+            leptos::task::spawn_local(async move {
+                match crate::api::refresh_plan_web_rag(&plan_id).await {
+                    Ok(meta) => {
+                        rag_meta.set(Some(meta));
+                        store.notify(strings(store.lang.get_untracked()).q_rag_web_done);
+                    }
+                    Err(msg) => error.set(Some(msg)),
+                }
+                searching_web.set(false);
+            });
+        }
+    };
+
+    let on_attach_rag = {
+        let plan_id = plan_id.clone();
+        move |ev: web_sys::Event| {
+            let Some(file) = file_input_element(&ev) else {
+                return;
+            };
+            if file.size() > 512_000.0 {
+                store.notify(strings(store.lang.get_untracked()).home_attach_too_large);
+                return;
+            }
+            let fname = file.name();
+            let mime = file.type_();
+            let mime = if mime.is_empty() {
+                "text/markdown".to_string()
+            } else {
+                mime
+            };
+            let plan_id = plan_id.clone();
+            leptos::task::spawn_local(async move {
+                if let Some(text) = read_file_as_text(file).await {
+                    match crate::api::upload_attachment(&plan_id, &fname, &mime, &text).await {
+                        Ok(att) => {
+                            attachments.update(|list| list.push(att));
+                            if let Ok(meta) = crate::api::get_plan_rag(&plan_id).await {
+                                rag_meta.set(Some(meta));
+                            }
+                            store.notify(strings(store.lang.get_untracked()).q_rag_attached);
+                        }
+                        Err(msg) => error.set(Some(msg)),
+                    }
+                }
             });
         }
     };
@@ -198,14 +309,18 @@ pub fn QuestionsStep() -> impl IntoView {
                             view! {
                                 <button
                                     class=move || if active.get() { "choice active" } else { "choice" }
+                                    role=if multi { "checkbox" } else { "radio" }
+                                    aria-checked=move || active.get().to_string()
                                     on:click={
                                         let qid = qid.clone();
                                         let click_option = click_option.clone();
                                         move |_| toggle(qid.clone(), click_option.clone(), multi)
                                     }
                                 >
-                                    {move || active.get().then(|| view! { <Icon name="check" size=13/> })}
-                                    <span>{option}</span>
+                                    <span class=if multi { "choice-mark square" } else { "choice-mark" }>
+                                        {move || active.get().then(|| view! { <Icon name="check" size=12/> })}
+                                    </span>
+                                    <span class="choice-label">{option}</span>
                                 </button>
                             }
                             .into_any()
@@ -274,16 +389,21 @@ pub fn QuestionsStep() -> impl IntoView {
 
                     view! {
                         <div class="choice-stack">
+                            {multi.then(|| view! {
+                                <span class="choice-hint">{move || strings(lang.get()).q_multi_hint}</span>
+                            })}
                             <div class="choice-row">
-                                {multi.then(|| view! {
-                                    <span class="muted small">{move || strings(lang.get()).q_multi_hint}</span>
-                                })}
                                 {buttons}
                                 <button
                                     class=move || if custom_active.get() { "choice dashed active" } else { "choice dashed" }
+                                    role=if multi { "checkbox" } else { "radio" }
+                                    aria-checked=move || custom_active.get().to_string()
                                     on:click=toggle_custom
                                 >
-                                    {move || strings(lang.get()).q_other}
+                                    <span class=if multi { "choice-mark square" } else { "choice-mark" }>
+                                        {move || custom_active.get().then(|| view! { <Icon name="check" size=12/> })}
+                                    </span>
+                                    <span class="choice-label">{move || strings(lang.get()).q_other}</span>
                                 </button>
                             </div>
                             {move || custom_active.get().then(|| {
@@ -356,14 +476,14 @@ pub fn QuestionsStep() -> impl IntoView {
                                 </div>
                                 <p class="question-text">{question.question.clone()}</p>
                                 {question.rationale.clone().map(|rationale| view! {
-                                    <p class="question-rationale">{rationale}</p>
+                                    <p class="question-rationale" inner_html=render_inline(&rationale)></p>
                                 })}
                             </div>
                         </div>
                         <div style:display=move || if is_skipped.get() { "none" } else { "" }>
                             {body}
                         </div>
-                        <div class="step-utility">
+                        <div class="step-utility question-foot">
                             <span></span>
                             <button class="link subtle" on:click={
                                 let qid = qid_skip.clone();
@@ -424,14 +544,180 @@ pub fn QuestionsStep() -> impl IntoView {
                 </Show>
             </div>
 
+            <div class="rag-context-bar">
+                <div class="rag-context-top">
+                    <div class="rag-context-meta">
+                        <span class="badge">
+                            {move || {
+                                let has_web = rag_meta
+                                    .get()
+                                    .map(|m| !m.web_sources.is_empty())
+                                    .unwrap_or(false)
+                                    && attachments.get().is_empty();
+                                if has_web {
+                                    view! {
+                                        <Icon name="search" size=13/>
+                                        <span>{strings(lang.get()).q_rag_web_badge}</span>
+                                    }
+                                    .into_any()
+                                } else {
+                                    view! {
+                                        <Icon name="database" size=13/>
+                                        <span>{strings(lang.get()).q_rag_badge}</span>
+                                    }
+                                    .into_any()
+                                }
+                            }}
+                        </span>
+                        {move || rag_meta.get().and_then(|meta| {
+                            meta.detected_domains.first().cloned().map(|dom| view! {
+                                <span class="badge subtle">{dom}</span>
+                            })
+                        })}
+                        <span class="muted small">
+                            {move || {
+                                let no_att = attachments.get().is_empty();
+                                let web_cnt = rag_meta
+                                    .get()
+                                    .map(|m| m.web_sources.len())
+                                    .unwrap_or(0);
+                                if no_att && (generating.get() || searching_web.get()) && web_cnt == 0 {
+                                    strings(lang.get()).q_rag_web_searching.to_string()
+                                } else if no_att && web_cnt > 0 {
+                                    fill(
+                                        strings(lang.get()).q_rag_web_found,
+                                        &[("count", &web_cnt.to_string())],
+                                    )
+                                } else {
+                                    strings(lang.get()).q_rag_hint.to_string()
+                                }
+                            }}
+                        </span>
+                    </div>
+                    <div class="rag-context-actions">
+                        <button
+                            type="button"
+                            class="btn ghost sm"
+                            disabled=move || searching_web.get() || generating.get()
+                            on:click=on_search_web
+                        >
+                            {move || if searching_web.get() {
+                                view! { <span class="spinner sm"></span> }.into_any()
+                            } else {
+                                view! { <Icon name="search" size=13/> }.into_any()
+                            }}
+                            <span>
+                                {move || if searching_web.get() {
+                                    strings(lang.get()).q_rag_web_busy
+                                } else {
+                                    strings(lang.get()).q_rag_web_btn
+                                }}
+                            </span>
+                        </button>
+                        <label class="btn ghost sm rag-upload-label">
+                            <Icon name="paperclip" size=14/>
+                            <span>{move || strings(lang.get()).q_rag_attach}</span>
+                            <input
+                                type="file"
+                                accept=".md,.txt,.markdown,.json,.csv,text/plain"
+                                class="hidden-file"
+                                on:change=on_attach_rag
+                            />
+                        </label>
+                    </div>
+                </div>
+
+                {move || {
+                    let cur_att = attachments.get();
+                    let web_list = rag_meta
+                        .get()
+                        .map(|m| m.web_sources)
+                        .unwrap_or_default();
+                    let show_web = cur_att.is_empty() && !web_list.is_empty();
+                    if cur_att.is_empty() && !show_web {
+                        return ().into_any();
+                    }
+                    view! {
+                        <div class="rag-source-strip">
+                            {cur_att.into_iter().map(|att| {
+                                let att_id = att.id.clone();
+                                let pid = plan_id.clone();
+                                view! {
+                                    <span class="rag-att-chip">
+                                        <Icon name="paperclip" size=12/>
+                                        <span>{att.file_name}</span>
+                                        <button
+                                            type="button"
+                                            class="rag-att-remove"
+                                            on:click=move |_| {
+                                                let pid = pid.clone();
+                                                let aid = att_id.clone();
+                                                leptos::task::spawn_local(async move {
+                                                    if crate::api::remove_attachment(&pid, &aid).await.is_ok() {
+                                                        attachments.update(|list| list.retain(|x| x.id != aid));
+                                                        if let Ok(meta) = crate::api::get_plan_rag(&pid).await {
+                                                            rag_meta.set(Some(meta));
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        >
+                                            <Icon name="x" size=11/>
+                                        </button>
+                                    </span>
+                                }
+                            }).collect_view()}
+                            {show_web.then(|| web_list.into_iter().take(5).map(|src| {
+                                view! {
+                                    <a
+                                        class="rag-web-chip"
+                                        href=src.url
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        title=src.snippet
+                                    >
+                                        <span class="rag-web-provider">{src.provider}</span>
+                                        <span class="rag-web-title">{src.title}</span>
+                                        <Icon name="external" size=11/>
+                                    </a>
+                                }
+                            }).collect_view())}
+                        </div>
+                    }
+                    .into_any()
+                }}
+            </div>
+
             {move || generating.get().then(|| view! {
                 <div class="card center-pad">
                     <Spinner label=strings(store.lang.get()).q_loading.to_string()/>
                 </div>
             })}
 
+            {
+                let regenerate_empty = regenerate.clone();
+                move || (!generating.get() && questions.get().is_empty()).then(|| view! {
+                    <div class="card center-pad">
+                        <Icon name="sparkles" size=22/>
+                        <p>{strings(lang.get()).q_empty}</p>
+                        <button class="btn primary sm" on:click=regenerate_empty.clone()>
+                            <Icon name="refresh"/>
+                            {strings(lang.get()).q_retry}
+                        </button>
+                    </div>
+                })
+            }
+
             {move || error.get().map(|message| view! {
-                <p class="alert error"><Icon name="alert"/>" "{message}</p>
+                <div class="alert error">
+                    <Icon name="alert"/>
+                    <div class="alert-body">
+                        <p>{message}</p>
+                        <button class="link" on:click=move |_| store.drawer_open.set(true)>
+                            {strings(store.lang.get()).q_error_byom}
+                        </button>
+                    </div>
+                </div>
             })}
 
             <Show when=move || !generating.get() && !questions.get().is_empty()>
@@ -439,15 +725,39 @@ pub fn QuestionsStep() -> impl IntoView {
             </Show>
 
             <div class="step-utility">
-                <button class="btn ghost sm" on:click=regenerate disabled=move || generating.get()>
-                    <Icon name="refresh"/>
-                    {move || if generating.get() {
-                        strings(store.lang.get()).q_regenerating.to_string()
-                    } else {
-                        strings(store.lang.get()).q_regenerate.to_string()
-                    }}
-                </button>
-                <span class="muted small">
+                <div class="toolbar-right">
+                    <button
+                        class="btn ghost sm"
+                        on:click=regenerate
+                        disabled=move || generating.get() || following_up.get()
+                    >
+                        <Icon name="refresh"/>
+                        {move || if generating.get() {
+                            strings(store.lang.get()).q_regenerating.to_string()
+                        } else {
+                            strings(store.lang.get()).q_regenerate.to_string()
+                        }}
+                    </button>
+                    <Show when=move || !questions.get().is_empty()>
+                        <button
+                            class="btn ghost sm"
+                            on:click=generate_followup.clone()
+                            disabled=move || generating.get() || following_up.get()
+                        >
+                            {move || if following_up.get() {
+                                view! { <span class="spinner sm"></span> }.into_any()
+                            } else {
+                                view! { <Icon name="sparkles" size=14/> }.into_any()
+                            }}
+                            {move || if following_up.get() {
+                                strings(store.lang.get()).q_followup_busy.to_string()
+                            } else {
+                                strings(store.lang.get()).q_followup.to_string()
+                            }}
+                        </button>
+                    </Show>
+                </div>
+                <span class="muted small q-count">
                     {move || if saving.get() {
                         strings(store.lang.get()).q_saving.to_string()
                     } else {
@@ -459,19 +769,29 @@ pub fn QuestionsStep() -> impl IntoView {
             <StepperFooter
                 next_label=Signal::derive(move || strings(store.lang.get()).q_next.to_string())
                 on_next=Callback::new(on_next)
-                busy=Signal::derive(move || generating.get())
-                disabled=Signal::derive(move || questions.get().is_empty() || generating.get())
+                busy=Signal::derive(move || generating.get() || following_up.get())
+                disabled=Signal::derive(move || questions.get().is_empty() || generating.get() || following_up.get())
             />
         </div>
     }
 }
 
 fn answered(answers: &std::collections::HashMap<String, Value>, id: &str) -> bool {
+    let valid_str = |s: &str| {
+        let t = s.trim();
+        if t.is_empty() || t == "__skipped" {
+            return false;
+        }
+        if let Some(custom) = t.strip_prefix("__custom:") {
+            return !custom.trim().is_empty();
+        }
+        true
+    };
     match answers.get(id) {
-        Some(Value::String(text)) => !text.trim().is_empty() && text != "__skipped",
+        Some(Value::String(text)) => valid_str(text),
         Some(Value::Array(items)) => items
             .iter()
-            .any(|item| item.as_str().map(|s| s != "__skipped").unwrap_or(true)),
+            .any(|item| item.as_str().map(valid_str).unwrap_or(true)),
         Some(Value::Null) | None => false,
         _ => true,
     }

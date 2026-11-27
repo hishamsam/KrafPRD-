@@ -3,20 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SpecKraf — Idea → Pelan → PRD → Tugas (Open Source BYOM)</title>
+    <title>KrafPRD — Idea → Pelan → PRD → Tugas (Open Source BYOM)</title>
     <meta
       name="description"
-      content="SpecKraf: Open-source Bring Your Own Model (Claude, ChatGPT, DeepSeek, Gemini, Ollama) PRD & engineering task studio in Bahasa Melayu and English."
+      content="KrafPRD: Open-source Bring Your Own Model (Claude, ChatGPT, DeepSeek, Gemini, Ollama) PRD & engineering task studio in Bahasa Melayu and English."
     />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23254edb'/%3E%3Cpath d='M9 11.5L16 7.5L23 11.5V20.5L16 24.5L9 20.5V11.5Z' stroke='white' stroke-width='2' fill='none'/%3E%3Cpath d='M16 7.5V24.5M9 11.5L23 20.5' stroke='white' stroke-width='1.5' stroke-opacity='0.75'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23303841'/%3E%3Cpath d='M9 11.5L16 7.5L23 11.5V20.5L16 24.5L9 20.5V11.5Z' stroke='%23F6C90E' stroke-width='2' fill='none'/%3E%3Cpath d='M16 7.5V24.5M9 11.5L23 20.5' stroke='%23EEEEEE' stroke-width='1.5'/%3E%3C/svg%3E"
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
     <link data-trunk rel="css" href="assets/style.css" />
@@ -25,6 +25,7 @@
       import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
       let renderSeq = 0;
       let lastTheme = "";
+      const mermaidSvgCache = new Map();
       function configureMermaid(themeName) {
         if (lastTheme === themeName) return;
         lastTheme = themeName;
@@ -32,22 +33,26 @@
           startOnLoad: false,
           theme: themeName === "dark" ? "dark" : "base",
           securityLevel: "loose",
-          fontFamily: "Figtree, ui-sans-serif, system-ui, sans-serif",
+          fontFamily: "Plus Jakarta Sans, ui-sans-serif, system-ui, sans-serif",
           themeVariables:
             themeName === "dark"
               ? {
-                  primaryColor: "#17203a",
-                  primaryBorderColor: "#5b7cfa",
-                  primaryTextColor: "#e9eef7",
-                  lineColor: "#9aa7ba",
-                  textColor: "#e9eef7",
+                  primaryColor: "#3A4750",
+                  primaryBorderColor: "#F6C90E",
+                  primaryTextColor: "#EEEEEE",
+                  secondaryColor: "#303841",
+                  tertiaryColor: "#22282F",
+                  lineColor: "#F6C90E",
+                  textColor: "#EEEEEE",
                 }
               : {
-                  primaryColor: "#eef2ff",
-                  primaryBorderColor: "#254edb",
-                  primaryTextColor: "#101828",
-                  lineColor: "#64748b",
-                  textColor: "#101828",
+                  primaryColor: "#FFFFFF",
+                  primaryBorderColor: "#3A4750",
+                  primaryTextColor: "#303841",
+                  secondaryColor: "#FBF0BF",
+                  tertiaryColor: "#EEEEEE",
+                  lineColor: "#3A4750",
+                  textColor: "#303841",
                 },
         });
       }
@@ -222,7 +227,7 @@
         applyFrameLayout(frame);
         return frame;
       }
-      window.__speckrafRenderMermaid = async () => {
+      window.__krafprdRenderMermaid = async () => {
         const themeName =
           document.documentElement.getAttribute("data-theme") === "dark"
             ? "dark"
@@ -239,9 +244,20 @@
           const source = (node.dataset.source ?? node.textContent ?? "").trim();
           if (!source) continue;
           node.dataset.source = source;
+          const cacheKey = `${themeName}::${source}`;
+          if (mermaidSvgCache.has(cacheKey)) {
+            node.innerHTML = mermaidSvgCache.get(cacheKey);
+            node.dataset.processed = "true";
+            node.dataset.renderedTheme = themeName;
+            node.classList.remove("mermaid-error");
+            ensureMermaidFrame(node);
+            continue;
+          }
           const id = `sk-mermaid-${++renderSeq}`;
           try {
             const { svg } = await mermaid.render(id, source);
+            if (mermaidSvgCache.size > 60) mermaidSvgCache.clear();
+            mermaidSvgCache.set(cacheKey, svg);
             node.innerHTML = svg;
             node.dataset.processed = "true";
             node.dataset.renderedTheme = themeName;
@@ -258,12 +274,12 @@
           }
         }
       };
-      window.__speckrafScrollToBottom = (el) => {
+      window.__krafprdScrollToBottom = (el) => {
         if (el) el.scrollTop = el.scrollHeight;
       };
     </script>
   </head>
   <body>
-    <noscript>SpecKraf memerlukan JavaScript / SpecKraf requires JavaScript.</noscript>
+    <noscript>KrafPRD memerlukan JavaScript / KrafPRD requires JavaScript.</noscript>
   </body>
 </html>

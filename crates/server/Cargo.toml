@@ -1,12 +1,12 @@
 [package]
-name = "speckraf-server"
+name = "krafprd-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "SpecKraf API server — Axum + SQLx (SQLite) backend for the BYOM PRD studio."
+description = "KrafPRD API server — Axum + SQLx (SQLite) backend for the BYOM PRD studio."
 
 [[bin]]
-name = "speckraf-server"
+name = "krafprd-server"
 path = "src/main.rs"
 
 [dependencies]

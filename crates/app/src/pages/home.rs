@@ -49,6 +49,7 @@ pub fn HomePage() -> impl IntoView {
     let error = RwSignal::new(Option::<String>::None);
     let recent = RwSignal::new(Vec::<PlanSummary>::new());
     let attachment_name = RwSignal::new(Option::<String>::None);
+    let pending_attachment = RwSignal::new(Option::<(String, String, String)>::None);
 
     leptos::task::spawn_local(async move {
         if let Ok(plans) = crate::api::list_plans().await {
@@ -66,18 +67,27 @@ pub fn HomePage() -> impl IntoView {
             if text.chars().count() < MIN_CHARS {
                 return;
             }
-            if !store.byom.get_untracked().is_configured() {
-                store.drawer_open.set(true);
+            if !store.ensure_llm_ready() {
                 return;
             }
             submitting.set(true);
             error.set(None);
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             let language = store.lang.get_untracked().as_str().to_string();
+            let attached = pending_attachment.get_untracked();
             let navigate = navigate.clone();
             leptos::task::spawn_local(async move {
                 match crate::api::create_plan(&text, &language, None, &byom).await {
                     Ok(plan_id) => {
+                        if let Some((file_name, mime, file_text)) = attached {
+                            let _ = crate::api::upload_attachment(
+                                &plan_id,
+                                &file_name,
+                                &mime,
+                                &file_text,
+                            )
+                            .await;
+                        }
                         submitting.set(false);
                         navigate(&format!("/plans/{plan_id}?step=2"), Default::default());
                     }
@@ -106,18 +116,31 @@ pub fn HomePage() -> impl IntoView {
         let Some(file) = file_input_element(&ev) else {
             return;
         };
-        if file.size() > 204_800.0 {
+        if file.size() > 512_000.0 {
             store.notify(strings(store.lang.get_untracked()).home_attach_too_large);
             return;
-        }
-        attachment_name.set(Some(file.name()));
+        };
+        let fname = file.name();
+        let mime = file.type_();
+        let mime = if mime.is_empty() {
+            "text/markdown".to_string()
+        } else {
+            mime
+        };
+        attachment_name.set(Some(fname.clone()));
         leptos::task::spawn_local(async move {
             if let Some(text) = read_file_as_text(file).await {
+                pending_attachment.set(Some((fname.clone(), mime, text.clone())));
+                // Only seed a concise summary into the idea box if the user hasn't typed an idea yet,
+                // keeping full document contents indexed cleanly via RAG attachments!
                 idea.update(|current| {
-                    if !current.trim().is_empty() {
-                        current.push_str("\n\n");
+                    if current.trim().chars().count() < MIN_CHARS {
+                        let preview: String = text.trim().chars().take(600).collect();
+                        if !current.trim().is_empty() {
+                            current.push_str("\n\n");
+                        }
+                        current.push_str(&preview);
                     }
-                    current.push_str(&text);
                 });
             }
         });
@@ -168,8 +191,41 @@ pub fn HomePage() -> impl IntoView {
         <TopBar/>
         <main class="home">
             <section class="hero">
-                <h1 class="hero-title">{move || strings(lang.get()).home_heading}</h1>
-                <p class="hero-subtitle">{move || strings(lang.get()).home_subtitle}</p>
+                <div class="hero-copy">
+                    <h1 class="hero-title">{move || strings(lang.get()).home_heading}</h1>
+                    <p class="hero-subtitle">{move || strings(lang.get()).home_subtitle}</p>
+                    <ol class="workflow-strip" aria-label="Workflow">
+                        <li class="wf-node active" aria-current="step">
+                            <span class="wf-num">"1"</span>
+                            <span>{move || strings(lang.get()).nav_step_idea}</span>
+                        </li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-node">
+                            <span class="wf-num">"2"</span>
+                            <span>{move || strings(lang.get()).nav_step_discovery}</span>
+                        </li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-node">
+                            <span class="wf-num">"3"</span>
+                            <span>{move || strings(lang.get()).nav_step_tech}</span>
+                        </li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-node">
+                            <span class="wf-num">"4"</span>
+                            <span>{move || strings(lang.get()).nav_step_blueprint}</span>
+                        </li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-node">
+                            <span class="wf-num">"5"</span>
+                            <span>{move || strings(lang.get()).nav_step_prd}</span>
+                        </li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-node">
+                            <span class="wf-num">"6"</span>
+                            <span>{move || strings(lang.get()).nav_step_tasks}</span>
+                        </li>
+                    </ol>
+                </div>
 
                 <div class="idea-card">
                     <textarea
@@ -183,8 +239,14 @@ pub fn HomePage() -> impl IntoView {
 
                     <div class="idea-footer">
                         <div class="idea-meta">
-                            <span class="muted small">
+                            <span class=move || {
+                                let count = idea.get().trim().chars().count();
+                                if count >= MIN_CHARS { "char-counter ready" } else { "char-counter" }
+                            }>
                                 {move || fill(&strings(lang.get()).home_min_chars, &[("min", &MIN_CHARS.to_string())])}
+                                <span class="char-count-num">
+                                    {move || format!(" ({}/{MIN_CHARS})", idea.get().trim().chars().count().min(MIN_CHARS))}
+                                </span>
                             </span>
                             <div class="lang-seg" role="group">
                                 <button
@@ -235,13 +297,13 @@ pub fn HomePage() -> impl IntoView {
                 })}
 
                 <button
-                    class=move || if store.byom.get().is_configured() { "byom-banner ok" } else { "byom-banner" }
+                    class=move || if store.is_llm_ready() { "byom-banner ok" } else { "byom-banner" }
                     on:click=move |_| store.drawer_open.set(true)
                 >
                     <span class="byom-key-tile"><Icon name="key"/></span>
                     <span class="byom-banner-text">
                         <strong>
-                            <span class=move || if store.byom.get().is_configured() { "byom-status-dot ok" } else { "byom-status-dot" }></span>
+                            <span class=move || if store.is_llm_ready() { "byom-status-dot ok" } else { "byom-status-dot" }></span>
                             {move || strings(lang.get()).home_byom_ready}
                         </strong>
                         <span class="byom-model-val">{move || store.active_display_name()}</span>
@@ -249,7 +311,7 @@ pub fn HomePage() -> impl IntoView {
                     <span class="byom-banner-cta">{move || strings(lang.get()).home_configure_btn}</span>
                 </button>
 
-                <Show when=move || !store.byom.get().is_configured()>
+                <Show when=move || !store.is_llm_ready()>
                     <p class="muted small center">{move || strings(lang.get()).home_byom_missing}</p>
                 </Show>
             </section>
@@ -263,8 +325,16 @@ pub fn HomePage() -> impl IntoView {
                                 class="starter-card"
                                 on:click=move |_| idea.set(lang.get_untracked().pick(starter.ms_idea, starter.en_idea).to_string())
                             >
-                                <Icon name="sparkles"/>
-                                <strong>{move || lang.get().pick(starter.ms_label, starter.en_label)}</strong>
+                                <span class="starter-icon" aria-hidden="true"><Icon name="sparkles"/></span>
+                                <span class="starter-copy">
+                                    <strong>{move || lang.get().pick(starter.ms_label, starter.en_label)}</strong>
+                                    <span class="starter-preview">{move || {
+                                        let text = lang.get().pick(starter.ms_idea, starter.en_idea);
+                                        let preview: String = text.chars().take(72).collect();
+                                        format!("{preview}...")
+                                    }}</span>
+                                </span>
+                                <span class="starter-arrow" aria-hidden="true"><Icon name="arrow-right" size=15/></span>
                             </button>
                         }
                     }).collect_view()}

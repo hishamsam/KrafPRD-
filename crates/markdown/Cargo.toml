@@ -1,8 +1,8 @@
 [package]
-name = "speckraf-markdown"
+name = "krafprd-markdown"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Dependency-free Markdown renderer for SpecKraf PRD documents."
+description = "Dependency-free Markdown renderer for KrafPRD PRD documents."
 
 [dependencies]

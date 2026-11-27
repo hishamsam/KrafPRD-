@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use crate::components::*;
 use crate::i18n::{fill, strings};
 use crate::icons::Icon;
-use speckraf_markdown::extract_outline;
+use krafprd_markdown::{extract_outline, render_inline};
 use crate::pages::wizard::use_plan;
 use crate::store::use_store;
 use crate::types::*;
@@ -64,7 +64,7 @@ pub fn PrdStep() -> impl IntoView {
                 return;
             }
             let plan_id = plan_id.clone();
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             editing.set(false);
             streaming.set(true);
             error.set(None);
@@ -110,7 +110,7 @@ pub fn PrdStep() -> impl IntoView {
                 return;
             }
             let plan_id = plan_id.clone();
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             editing.set(false);
             streaming.set(true);
             error.set(None);
@@ -169,7 +169,7 @@ pub fn PrdStep() -> impl IntoView {
                 return;
             }
             let plan_id = plan_id.clone();
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             generating_tasks.set(true);
             error.set(None);
             leptos::task::spawn_local(async move {
@@ -179,10 +179,12 @@ pub fn PrdStep() -> impl IntoView {
                         let job_signal = job;
                         let finished = generating_tasks;
                         let plan_id_done = plan_id.clone();
-                        if let Ok(source) = crate::api::subscribe_generation(
+                        match crate::api::subscribe_generation(
                             &plan_id,
                             move |update| {
-                                let done = update.status == "done" || update.status == "error";
+                                let done = update.status == "done"
+                                    || update.status == "error"
+                                    || update.status == "idle";
                                 if done {
                                     finished.set(false);
                                     if let Some(message) = update.error.clone() {
@@ -208,11 +210,17 @@ pub fn PrdStep() -> impl IntoView {
                             },
                             move |incoming| tasks_signal.set(incoming),
                         ) {
-                            active_stream.update_value(|slot| {
-                                if let Some(prev) = slot.replace(source) {
-                                    prev.close();
-                                }
-                            });
+                            Ok(source) => {
+                                active_stream.update_value(|slot| {
+                                    if let Some(prev) = slot.replace(source) {
+                                        prev.close();
+                                    }
+                                });
+                            }
+                            Err(message) => {
+                                error.set(Some(message));
+                                generating_tasks.set(false);
+                            }
                         }
                     }
                     Err(message) => {
@@ -236,7 +244,7 @@ pub fn PrdStep() -> impl IntoView {
                 return;
             }
             let plan_id = plan_id.clone();
-            let byom = store.byom.get_untracked();
+            let byom = store.effective_byom();
             let previous_prd = content.get_untracked();
             editing.set(false);
             chat_input.set(String::new());
@@ -511,39 +519,44 @@ pub fn PrdStep() -> impl IntoView {
                                             </button>
                                             <div class="task-body">
                                                 <div class="task-body-top">
-                                                    <strong>{task.title.clone()}</strong>
+                                                    <strong class="task-item-title">{task.title.clone()}</strong>
                                                     {sub_tag.map(|sub| view! {
                                                         <span class="badge subtle">{sub}</span>
                                                     })}
                                                 </div>
-                                                {(!clean_desc.is_empty()).then(|| view! {
-                                                    <p class="muted small">{clean_desc}</p>
+                                                {(!clean_desc.is_empty()).then(|| {
+                                                    let html = render_inline(&clean_desc);
+                                                    view! {
+                                                        <p class="muted small task-desc-inline" inner_html=html></p>
+                                                    }
                                                 })}
-                                                <div class="task-item-actions">
+                                                <div class="task-item-foot">
+                                                    <div class="task-status-group" role="group">
+                                                        <button
+                                                            type="button"
+                                                            class=if status == "todo" { "task-status-btn active" } else { "task-status-btn" }
+                                                            on:click=move |_| set_task_status_optimistic(tasks, &task_for_todo, "todo", error)
+                                                        >
+                                                            {move || strings(lang.get()).tasks_status_todo}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class=if status == "in_progress" { "task-status-btn active" } else { "task-status-btn" }
+                                                            on:click=move |_| set_task_status_optimistic(tasks, &task_for_prog, "in_progress", error)
+                                                        >
+                                                            {move || strings(lang.get()).tasks_status_progress}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class=if status == "done" { "task-status-btn active" } else { "task-status-btn" }
+                                                            on:click=move |_| set_task_status_optimistic(tasks, &task_for_done, "done", error)
+                                                        >
+                                                            {move || strings(lang.get()).tasks_status_done}
+                                                        </button>
+                                                    </div>
                                                     <button
                                                         type="button"
-                                                        class=if status == "todo" { "btn ghost xs active" } else { "btn ghost xs" }
-                                                        on:click=move |_| set_task_status_optimistic(tasks, &task_for_todo, "todo", error)
-                                                    >
-                                                        {move || strings(lang.get()).tasks_status_todo}
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        class=if status == "in_progress" { "btn ghost xs active" } else { "btn ghost xs" }
-                                                        on:click=move |_| set_task_status_optimistic(tasks, &task_for_prog, "in_progress", error)
-                                                    >
-                                                        {move || strings(lang.get()).tasks_status_progress}
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        class=if status == "done" { "btn ghost xs active" } else { "btn ghost xs" }
-                                                        on:click=move |_| set_task_status_optimistic(tasks, &task_for_done, "done", error)
-                                                    >
-                                                        {move || strings(lang.get()).tasks_status_done}
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        class="btn ghost xs"
+                                                        class="btn ghost xs task-copy-btn"
                                                         on:click=move |_| {
                                                             let prompt = crate::pages::tasks::build_task_prompt(
                                                                 &task_for_prompt,
@@ -645,7 +658,7 @@ pub fn PrdStep() -> impl IntoView {
                     view! {
                         <div class=class>
                             <span class="chat-role">
-                                {move || if is_user { lang.get().pick("Anda", "You") } else { "SpecKraf AI" }}
+                                {move || if is_user { lang.get().pick("Anda", "You") } else { "KrafPRD AI" }}
                             </span>
                             <p>{message.text()}</p>
                         </div>
@@ -712,7 +725,7 @@ pub fn PrdStep() -> impl IntoView {
                             <Icon name="copy"/>{move || strings(lang.get()).prd_copy}
                         </button>
                         <button class="btn ghost sm" on:click=move |_| {
-                            download_text("speckraf-prd.md", &content.get_untracked(), "text/markdown");
+                            download_text("krafprd-prd.md", &content.get_untracked(), "text/markdown");
                         }>
                             <Icon name="download"/>{move || strings(lang.get()).prd_download}
                         </button>
@@ -757,9 +770,7 @@ pub fn PrdStep() -> impl IntoView {
                     </div>
                 </div>
 
-                {move || error.get().map(|message| view! {
-                    <p class="alert error"><Icon name="alert"/>" "{message}</p>
-                })}
+                {move || error.get().map(|message| view! { <ErrorAlert message=message/> })}
 
                 {move || {
                     fn looks_truncated_prd(raw: &str) -> bool {
@@ -767,17 +778,32 @@ pub fn PrdStep() -> impl IntoView {
                         if text.is_empty() {
                             return false;
                         }
-                        if text.matches("```").count() % 2 == 1 {
+                        let fence_lines = text
+                            .lines()
+                            .filter(|line| line.trim_start().starts_with("```"))
+                            .count();
+                        if fence_lines % 2 == 1 {
                             return true;
                         }
                         let last_line = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
                         if last_line.starts_with('|') && !last_line.ends_with('|') {
                             return true;
                         }
-                        if last_line.matches("**").count() % 2 == 1 {
+                        if last_line.matches("**").count() % 2 == 1
+                            || last_line.bytes().filter(|&b| b == b'`').count() % 2 == 1
+                            || last_line.starts_with('#')
+                        {
                             return true;
                         }
-                        text.contains("## 1.") && !text.contains("## 12.") && !text.contains("## 13.")
+                        let lower = text.to_ascii_lowercase();
+                        let has_sec_13 = lower.contains("## 13.")
+                            || lower.contains("## 13 ")
+                            || lower.contains("## 13:")
+                            || lower.contains("## bab 13")
+                            || lower.contains("## section 13")
+                            || (lower.contains("## 12.")
+                                && (lower.contains("## glosarium") || lower.contains("## glossary")));
+                        (text.contains("\n## 1.") || text.starts_with("## 1.")) && !has_sec_13
                     }
                     let show = !streaming.get()
                         && !chat_busy.get()

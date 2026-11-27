@@ -241,6 +241,8 @@ pub async fn update_plan(
 
 pub async fn remove_plan(pool: &SqlitePool, id: &str) -> AppResult<()> {
     for sql in [
+        "DELETE FROM rag_chunks_fts WHERE plan_id = ?",
+        "DELETE FROM rag_chunks WHERE plan_id = ?",
         "DELETE FROM documents WHERE plan_id = ?",
         "DELETE FROM chat_messages WHERE plan_id = ?",
         "DELETE FROM features WHERE plan_id = ?",

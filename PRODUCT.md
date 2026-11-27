@@ -1,7 +1,5 @@
 # Product
 
-<!-- impeccable:product-schema 1 -->
-
 ## Platform
 
 web
@@ -12,7 +10,7 @@ Software engineers, indie makers, technical founders, and product teams working 
 
 ## Product Purpose
 
-SpecKraf guides a user from a short product idea through tech stack selection, clarifying discovery questions, an interactive feature blueprint, and a streaming Markdown PRD with AI revision chat and feature-grouped engineering tasks.
+KrafPRD guides a user from a short product idea through tech stack selection, clarifying discovery questions, an interactive feature blueprint, and a streaming Markdown PRD with AI revision chat and feature-grouped engineering tasks.
 
 ## Positioning
 

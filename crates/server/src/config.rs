@@ -72,7 +72,7 @@ impl Config {
 
         let port = env_or("PORT", "8787").parse().unwrap_or(8787);
         let data_dir = PathBuf::from(env_or("DATA_DIR", "./data"));
-        let static_dir = PathBuf::from(env_or("SPECKRAF_STATIC_DIR", "crates/app/dist"));
+        let static_dir = PathBuf::from(env_or("KRAFPRD_STATIC_DIR", "crates/app/dist"));
 
         Self {
             port,

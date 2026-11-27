@@ -5,6 +5,7 @@ mod llm;
 mod model;
 mod prompts;
 mod providers;
+mod rag;
 mod routes;
 
 use axum::extract::DefaultBodyLimit;
@@ -23,12 +24,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "speckraf_server=info,tower_http=warn".into()),
+                .unwrap_or_else(|_| "krafprd_server=info,tower_http=warn".into()),
         )
         .init();
 
     let config = Config::from_env();
     let pool = db::init_pool(&config.data_dir).await?;
+    if let Err(err) = rag::ensure_global_corpus(&pool).await {
+        tracing::warn!(error = %err, "failed to pre-seed global RAG playbooks");
+    }
     let state = AppState::new(pool, config.clone());
 
     let api = Router::new()
@@ -52,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port)).await?;
-    tracing::info!("SpecKraf server listening on http://localhost:{}", config.port);
+    tracing::info!("KrafPRD server listening on http://localhost:{}", config.port);
 
     if config.llm.configured {
         tracing::info!(
@@ -72,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "ok": true, "brand": "SpecKraf" }))
+    Json(json!({ "ok": true, "brand": "KrafPRD" }))
 }
 
 async fn shutdown_signal() {
