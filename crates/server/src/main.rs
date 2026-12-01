@@ -8,6 +8,7 @@ mod prompts;
 mod providers;
 mod rag;
 mod routes;
+mod util;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::get;

@@ -65,20 +65,16 @@ pub async fn create_checkout_session(
         .ok_or_else(|| AppError::upstream("Stripe tidak memulangkan URL / Stripe returned no URL"))
 }
 
-/// Stripe rejects bracket keys unencoded, so encode only the values.
+/// Stripe rejects bracket keys unencoded, so encode both keys and values.
 fn urlencode(form: &[(&str, String)]) -> String {
-    let enc = |v: &str| {
-        v.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    (b as char).to_string()
-                }
-                other => format!("%{other:02X}"),
-            })
-            .collect::<String>()
-    };
     form.iter()
-        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+        .map(|(k, v)| {
+            format!(
+                "{}={}",
+                crate::util::percent_encode(k),
+                crate::util::percent_encode(v)
+            )
+        })
         .collect::<Vec<_>>()
         .join("&")
 }
