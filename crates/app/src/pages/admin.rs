@@ -3,6 +3,7 @@ use wasm_bindgen::JsCast;
 
 use crate::components::{ErrorAlert, Spinner, TopBar};
 use crate::i18n::{strings, sub_status_label, tier_label};
+use crate::icons::Icon;
 use crate::store::use_store;
 use crate::types::{AdminAnalytics, AdminUserSummary};
 
@@ -166,69 +167,162 @@ pub fn AdminPage() -> impl IntoView {
                     } else if let Some(err) = error.get() {
                         view! { <ErrorAlert message=err/> }.into_any()
                     } else {
+                        let admin_email = current.as_ref().map(|u| u.email.clone()).unwrap_or_default();
                         view! {
-                            <div class="admin-grid">
-                                {move || analytics.get().map(|a| view! {
-                                    <section class="dashboard-card admin-analytics-card">
-                                        <h2>{move || strings(lang.get()).admin_analytics_title}</h2>
-                                        <div class="dash-stats admin-stats-grid">
-                                            <div class="dash-stat">
-                                                <span class="muted small">{move || strings(lang.get()).admin_stat_total_users}</span>
-                                                <strong class="admin-stat-num">{a.total_users}</strong>
-                                            </div>
-                                            <div class="dash-stat">
-                                                <span class="muted small">{move || strings(lang.get()).admin_stat_active_subs}</span>
-                                                <strong class="admin-stat-num">{a.active_subscribers}</strong>
-                                            </div>
-                                            <div class="dash-stat">
-                                                <span class="muted small">{move || strings(lang.get()).admin_stat_free_tier}</span>
-                                                <strong class="admin-stat-num">{a.free_tier_users}</strong>
-                                            </div>
-                                            <div class="dash-stat">
-                                                <span class="muted small">{move || strings(lang.get()).admin_stat_free_premium}</span>
-                                                <strong class="admin-stat-num">{a.free_premium_users}</strong>
-                                            </div>
-                                            <div class="dash-stat">
-                                                <span class="muted small">{move || strings(lang.get()).admin_stat_total_plans}</span>
-                                                <strong class="admin-stat-num">{a.total_plans}</strong>
-                                            </div>
-                                            <div class="dash-stat">
-                                                <span class="muted small">{move || strings(lang.get()).admin_stat_total_prds}</span>
-                                                <strong class="admin-stat-num">{a.total_prds_generated}</strong>
-                                            </div>
+                            <div class="admin-workbench">
+                                <aside class="admin-sidebar">
+                                    <div class="admin-sidebar-brand">
+                                        <span class="admin-sidebar-logo"><Icon name="logo" size=18/></span>
+                                        <span>"KrafPRD"</span>
+                                        <span class="admin-sidebar-badge">{move || strings(lang.get()).role_admin}</span>
+                                    </div>
+
+                                    <div class="admin-sidebar-group">
+                                        <span class="admin-sidebar-heading">{move || lang.get().pick("MENU UTAMA", "MAIN MENU")}</span>
+                                        <a class="admin-nav-item active" href="#admin-overview">
+                                            <Icon name="board" size=15/>
+                                            <span>{move || strings(lang.get()).admin_analytics_title}</span>
+                                        </a>
+                                        <a class="admin-nav-item" href="#admin-users">
+                                            <Icon name="list" size=15/>
+                                            <span>{move || strings(lang.get()).admin_users_title}</span>
+                                        </a>
+                                        <a class="admin-nav-item" href="#admin-settings">
+                                            <Icon name="settings" size=15/>
+                                            <span>{move || strings(lang.get()).admin_settings_title}</span>
+                                        </a>
+                                    </div>
+
+                                    <div class="admin-sidebar-group">
+                                        <span class="admin-sidebar-heading">{move || lang.get().pick("RUANG KERJA", "WORKSPACE")}</span>
+                                        <a class="admin-nav-item" href="/dashboard">
+                                            <Icon name="layout" size=15/>
+                                            <span>{move || strings(lang.get()).nav_dashboard}</span>
+                                        </a>
+                                        <a class="admin-nav-item" href="/">
+                                            <Icon name="sparkles" size=15/>
+                                            <span>"Studio"</span>
+                                        </a>
+                                    </div>
+
+                                    <div class="admin-sidebar-foot">
+                                        <span class="admin-sidebar-heading">{move || strings(lang.get()).admin_free_limit_label}</span>
+                                        <div class="admin-sidebar-foot-row">
+                                            <strong class="tabular">{move || limit_input.get()}</strong>
+                                            <a class="admin-sidebar-foot-cta" href="#admin-settings" aria-label="Settings">
+                                                <Icon name="arrow-right" size=14/>
+                                            </a>
                                         </div>
-                                    </section>
-                                })}
+                                        <span class="admin-sidebar-email">{admin_email}</span>
+                                    </div>
+                                </aside>
 
-                                <section class="dashboard-card admin-settings-card">
-                                    <h2>{move || strings(lang.get()).admin_settings_title}</h2>
-                                    <form class="admin-inline-form" on:submit=on_save_limit>
-                                        <label class="admin-field">
-                                            <span class="muted small">{move || strings(lang.get()).admin_free_limit_label}</span>
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                max="10000"
-                                                class="admin-input"
-                                                prop:value=move || limit_input.get()
-                                                on:input=move |ev| {
-                                                    if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
-                                                        limit_input.set(el.value());
-                                                    }
-                                                }
-                                            />
-                                        </label>
-                                        <button
-                                            type="submit"
-                                            class="btn primary sm"
-                                            disabled=move || saving_limit.get()
-                                        >
-                                            {move || strings(lang.get()).admin_save_limit}
-                                        </button>
-                                    </form>
-                                </section>
+                                <div class="admin-canvas" id="admin-overview">
+                                    {move || analytics.get().map(|a| {
+                                        let total_users = a.total_users.max(1);
+                                        let free_pct = ((a.free_tier_users as f64 / total_users as f64) * 100.0).round() as u32;
+                                        let paid_users = a.active_subscribers + a.free_premium_users;
+                                        let paid_pct = ((paid_users as f64 / total_users as f64) * 100.0).round() as u32;
+                                        view! {
+                                            <>
+                                                <div class="admin-kpi-row admin-stats-grid">
+                                                    <div class="admin-kpi-card">
+                                                        <div class="admin-kpi-top">
+                                                            <span class="muted small">{move || strings(lang.get()).admin_stat_total_users}</span>
+                                                            <span class="admin-kpi-icon"><Icon name="list" size=15/></span>
+                                                        </div>
+                                                        <strong class="admin-kpi-val tabular">{a.total_users}</strong>
+                                                        <span class="admin-kpi-sub muted small">{move || lang.get().pick("Akaun berdaftar", "Registered accounts")}</span>
+                                                    </div>
+                                                    <div class="admin-kpi-card">
+                                                        <div class="admin-kpi-top">
+                                                            <span class="muted small">{move || strings(lang.get()).admin_stat_active_subs}</span>
+                                                            <span class="admin-kpi-icon accent"><Icon name="sparkles" size=15/></span>
+                                                        </div>
+                                                        <strong class="admin-kpi-val tabular">{a.active_subscribers}</strong>
+                                                        <span class="admin-kpi-sub muted small">"RM 12 / " {move || lang.get().pick("bulan", "mo")}</span>
+                                                    </div>
+                                                    <div class="admin-kpi-card">
+                                                        <div class="admin-kpi-top">
+                                                            <span class="muted small">{move || strings(lang.get()).admin_stat_free_tier}</span>
+                                                            <span class="admin-kpi-icon"><Icon name="doc" size=15/></span>
+                                                        </div>
+                                                        <strong class="admin-kpi-val tabular">{a.free_tier_users}</strong>
+                                                        <span class="admin-kpi-sub muted small">
+                                                            {move || strings(lang.get()).admin_stat_free_premium} ": " {a.free_premium_users}
+                                                        </span>
+                                                    </div>
+                                                    <div class="admin-kpi-card">
+                                                        <div class="admin-kpi-top">
+                                                            <span class="muted small">{move || strings(lang.get()).admin_stat_total_prds}</span>
+                                                            <span class="admin-kpi-icon"><Icon name="graph" size=15/></span>
+                                                        </div>
+                                                        <strong class="admin-kpi-val tabular">{a.total_prds_generated}</strong>
+                                                        <span class="admin-kpi-sub muted small">
+                                                            {move || strings(lang.get()).admin_stat_total_plans} ": " {a.total_plans}
+                                                        </span>
+                                                    </div>
+                                                </div>
 
-                                <section class="dashboard-card admin-users-card">
+                                                <div class="admin-mid-grid">
+                                                    <section class="dashboard-card admin-overview-card">
+                                                        <div class="dash-plans-head">
+                                                            <h2>{move || strings(lang.get()).admin_analytics_title}</h2>
+                                                            <span class="dash-count-pill tabular">{a.total_users}</span>
+                                                        </div>
+                                                        <div class="admin-perf-split">
+                                                            <div class="admin-perf-col">
+                                                                <span class="muted small">{move || strings(lang.get()).admin_stat_free_tier}</span>
+                                                                <strong class="admin-perf-pct tabular">{free_pct}"%"</strong>
+                                                                <div class="admin-perf-track">
+                                                                    <div class="admin-perf-fill muted-fill" style=format!("width: {free_pct}%")></div>
+                                                                </div>
+                                                                <span class="muted small tabular">{a.free_tier_users} " / " {a.total_users}</span>
+                                                            </div>
+                                                            <div class="admin-perf-col">
+                                                                <span class="muted small">{move || lang.get().pick("Pelanggan + Premium", "Paid + Free Premium")}</span>
+                                                                <strong class="admin-perf-pct tabular">{paid_pct}"%"</strong>
+                                                                <div class="admin-perf-track">
+                                                                    <div class="admin-perf-fill cta-fill" style=format!("width: {paid_pct}%")></div>
+                                                                </div>
+                                                                <span class="muted small tabular">{paid_users} " / " {a.total_users}</span>
+                                                            </div>
+                                                        </div>
+                                                    </section>
+
+                                                    <section class="dashboard-card admin-settings-card" id="admin-settings">
+                                                        <h2>{move || strings(lang.get()).admin_settings_title}</h2>
+                                                        <form class="admin-inline-form" on:submit=on_save_limit>
+                                                            <label class="admin-field">
+                                                                <span class="muted small">{move || strings(lang.get()).admin_free_limit_label}</span>
+                                                                <input
+                                                                    type="number"
+                                                                    min="0"
+                                                                    max="10000"
+                                                                    class="admin-input"
+                                                                    prop:value=move || limit_input.get()
+                                                                    on:input=move |ev| {
+                                                                        if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                                                            limit_input.set(el.value());
+                                                                        }
+                                                                    }
+                                                                />
+                                                            </label>
+                                                            <button
+                                                                type="submit"
+                                                                class="btn primary sm"
+                                                                disabled=move || saving_limit.get()
+                                                            >
+                                                                {move || strings(lang.get()).admin_save_limit}
+                                                            </button>
+                                                        </form>
+                                                    </section>
+                                                </div>
+                                            </>
+                                        }
+                                    })}
+
+                                    <section class="dashboard-card admin-users-card" id="admin-users">
                                     <div class="dash-card-head">
                                         <h2>{move || strings(lang.get()).admin_users_title}</h2>
                                         <form class="admin-search-form" on:submit=on_search>
@@ -317,6 +411,7 @@ pub fn AdminPage() -> impl IntoView {
                                         }
                                     }}
                                 </section>
+                                </div>
                             </div>
                         }.into_any()
                     }
