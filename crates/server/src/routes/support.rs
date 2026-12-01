@@ -1,14 +1,14 @@
 //! Support and recovery endpoints.
 //!
 //! - `/claim/{secret}` is public: it is the buyer's own opaque link.
-//! - `/admin/*` is guarded by `X-Admin-Key` and is 404 when `ADMIN_KEY` is unset.
+//! - `/admin/*` is guarded by `AdminAuth` (`admin` User role or `X-Admin-Key`).
 
 use axum::extract::{Path, Query, State};
-use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
+use crate::auth::AdminAuth;
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::routes::AppState;
@@ -47,35 +47,11 @@ async fn claim(
     })))
 }
 
-fn require_admin(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
-    // Unset key means the whole surface does not exist.
-    if state.config.admin_key.is_empty() {
-        return Err(AppError::not_found("Not found"));
-    }
-    let provided = headers
-        .get("x-admin-key")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if constant_time_eq(provided.as_bytes(), state.config.admin_key.as_bytes()) {
-        Ok(())
-    } else {
-        Err(AppError::unauthorized("Invalid admin key"))
-    }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 async fn purchases(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _admin: AdminAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers)?;
     let email = query.get("email").map(String::as_str).filter(|e| !e.is_empty());
     let limit = query
         .get("limit")
@@ -101,10 +77,9 @@ async fn purchases(
 
 async fn rotate(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _admin: AdminAuth,
     Path(stripe_id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers)?;
     let secret = db::rotate_claim_secret(&state.pool, &stripe_id)
         .await?
         .ok_or_else(|| AppError::not_found("Purchase not found / Pembelian tidak ditemui"))?;
@@ -116,7 +91,7 @@ async fn rotate(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::auth::constant_time_eq;
 
     #[test]
     fn constant_time_eq_behaves_like_eq() {

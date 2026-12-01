@@ -1265,6 +1265,102 @@ pub async fn update_user_subscription(
     Ok(())
 }
 
+pub async fn update_user_role(pool: &SqlitePool, user_id: &str, role: &str) -> AppResult<()> {
+    let ts = now_iso();
+    sqlx::query("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")
+        .bind(role)
+        .bind(&ts)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn update_user_tier_override(
+    pool: &SqlitePool,
+    user_id: &str,
+    tier_override: &str,
+) -> AppResult<Option<UserRow>> {
+    let ts = now_iso();
+    let res = sqlx::query("UPDATE users SET tier_override = ?, updated_at = ? WHERE id = ?")
+        .bind(tier_override)
+        .bind(&ts)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    find_user_by_id(pool, user_id).await
+}
+
+pub async fn list_users_admin(
+    pool: &SqlitePool,
+    query: Option<&str>,
+    limit: i64,
+) -> AppResult<Vec<UserRow>> {
+    let clamped = limit.clamp(1, 500);
+    let rows = match query.map(str::trim).filter(|q| !q.is_empty()) {
+        Some(q) => {
+            let pattern = format!("%{}%", q.to_lowercase());
+            sqlx::query_as::<_, UserRow>(
+                "SELECT id, email, password_hash, role, tier_override, subscription_status,
+                        stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
+                 FROM users
+                 WHERE LOWER(email) LIKE ?
+                 ORDER BY created_at DESC
+                 LIMIT ?",
+            )
+            .bind(pattern)
+            .bind(clamped)
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query_as::<_, UserRow>(
+                "SELECT id, email, password_hash, role, tier_override, subscription_status,
+                        stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
+                 FROM users
+                 ORDER BY created_at DESC
+                 LIMIT ?",
+            )
+            .bind(clamped)
+            .fetch_all(pool)
+            .await?
+        }
+    };
+    Ok(rows)
+}
+
+pub async fn get_admin_analytics(pool: &SqlitePool) -> AppResult<crate::model::AdminAnalytics> {
+    let user_row = sqlx::query(
+        "SELECT
+            COUNT(*) AS total_users,
+            COALESCE(SUM(CASE WHEN subscription_status IN ('active', 'trialing') THEN 1 ELSE 0 END), 0) AS active_subscribers,
+            COALESCE(SUM(CASE WHEN tier_override = 'free_premium' THEN 1 ELSE 0 END), 0) AS free_premium_users,
+            COALESCE(SUM(CASE WHEN tier_override != 'free_premium' AND subscription_status NOT IN ('active', 'trialing') THEN 1 ELSE 0 END), 0) AS free_tier_users
+         FROM users",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    let plans_row = sqlx::query("SELECT COUNT(*) AS total_plans FROM plans")
+        .fetch_one(pool)
+        .await?;
+    let docs_row = sqlx::query("SELECT COUNT(*) AS total_prds_generated FROM documents")
+        .fetch_one(pool)
+        .await?;
+
+    Ok(crate::model::AdminAnalytics {
+        total_users: user_row.try_get("total_users").unwrap_or(0),
+        active_subscribers: user_row.try_get("active_subscribers").unwrap_or(0),
+        free_tier_users: user_row.try_get("free_tier_users").unwrap_or(0),
+        free_premium_users: user_row.try_get("free_premium_users").unwrap_or(0),
+        total_plans: plans_row.try_get("total_plans").unwrap_or(0),
+        total_prds_generated: docs_row.try_get("total_prds_generated").unwrap_or(0),
+    })
+}
+
 pub async fn list_user_plan_summaries(
     pool: &SqlitePool,
     user_id: &str,

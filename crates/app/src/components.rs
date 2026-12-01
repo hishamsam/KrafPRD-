@@ -109,10 +109,20 @@ pub fn TopBar(
                         <Icon name="chevron-down" size=14/>
                     </button>
 
-                    {move || store.user.get().map(|_| view! {
-                        <a class="btn ghost sm dashboard-link" href="/dashboard">
-                            {move || strings(lang.get()).nav_dashboard}
-                        </a>
+                    {move || store.user.get().map(|u| {
+                        let is_admin = u.role == "admin";
+                        view! {
+                            <>
+                                <a class="btn ghost sm dashboard-link" href="/dashboard">
+                                    {move || strings(lang.get()).nav_dashboard}
+                                </a>
+                                {is_admin.then(|| view! {
+                                    <a class="btn ghost sm admin-link" href="/admin">
+                                        {move || strings(lang.get()).nav_admin}
+                                    </a>
+                                })}
+                            </>
+                        }
                     })}
 
                     <button

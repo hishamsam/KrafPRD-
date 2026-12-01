@@ -72,7 +72,12 @@ async fn register(
     }
 
     let password_hash = hash_password(&body.password)?;
-    let user = db::create_user(&state.pool, &email, &password_hash, "user").await?;
+    let role = if state.config.is_admin_email(&email) {
+        "admin"
+    } else {
+        "user"
+    };
+    let user = db::create_user(&state.pool, &email, &password_hash, role).await?;
 
     let mut headers = HeaderMap::new();
     issue_session(&state, &user.id, &mut headers).await?;
@@ -89,16 +94,24 @@ async fn login(
     Json(body): Json<AuthCredentials>,
 ) -> AppResult<impl IntoResponse> {
     let email = normalize_email(&body.email);
-    let Some(user) = db::find_user_by_email(&state.pool, &email).await? else {
-        return Err(AppError::unauthorized(
-            "E-mel atau kata laluan tidak sah. / Invalid email or password.",
-        ));
+    let mut user = match db::find_user_by_email(&state.pool, &email).await? {
+        Some(u) => u,
+        None => {
+            return Err(AppError::unauthorized(
+                "E-mel atau kata laluan tidak sah. / Invalid email or password.",
+            ));
+        }
     };
 
     if !verify_password(&body.password, &user.password_hash) {
         return Err(AppError::unauthorized(
             "E-mel atau kata laluan tidak sah. / Invalid email or password.",
         ));
+    }
+
+    if state.config.is_admin_email(&user.email) && user.role != "admin" {
+        db::update_user_role(&state.pool, &user.id, "admin").await?;
+        user.role = "admin".to_string();
     }
 
     let mut headers = HeaderMap::new();

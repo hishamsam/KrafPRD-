@@ -490,3 +490,45 @@ impl From<UserRow> for PublicUser {
         }
     }
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminUserSummary {
+    pub id: String,
+    pub email: String,
+    pub role: String,
+    pub tier_override: String,
+    pub effective_tier: String,
+    pub subscription_status: String,
+    pub current_period_end: Option<String>,
+    pub prd_generations_used: i64,
+    pub created_at: String,
+}
+
+impl From<UserRow> for AdminUserSummary {
+    fn from(row: UserRow) -> Self {
+        let effective_tier = row.effective_tier().to_string();
+        Self {
+            id: row.id,
+            email: row.email,
+            role: row.role,
+            tier_override: row.tier_override,
+            effective_tier,
+            subscription_status: row.subscription_status,
+            current_period_end: row.current_period_end,
+            prd_generations_used: row.prd_generations_used,
+            created_at: row.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminAnalytics {
+    pub total_users: i64,
+    pub active_subscribers: i64,
+    pub free_tier_users: i64,
+    pub free_premium_users: i64,
+    pub total_plans: i64,
+    pub total_prds_generated: i64,
+}

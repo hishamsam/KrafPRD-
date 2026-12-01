@@ -164,6 +164,49 @@ pub struct DashboardData {
     pub plans: Vec<DashboardPlanSummary>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminAnalytics {
+    pub total_users: i64,
+    pub active_subscribers: i64,
+    pub free_tier_users: i64,
+    pub free_premium_users: i64,
+    pub total_plans: i64,
+    pub total_prds_generated: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminUserSummary {
+    pub id: String,
+    pub email: String,
+    pub role: String,
+    pub tier_override: String,
+    pub effective_tier: String,
+    pub subscription_status: String,
+    pub current_period_end: Option<String>,
+    pub prd_generations_used: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminUsersResponse {
+    pub users: Vec<AdminUserSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminUpdateUserResponse {
+    pub user: AdminUserSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminSettingsResponse {
+    pub free_prd_limit: i64,
+}
+
 impl ByomConfig {
     /// Trims whitespace and normalizes user-entered connection fields.
     pub fn normalized(mut self) -> Self {

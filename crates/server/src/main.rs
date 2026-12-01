@@ -41,6 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api = Router::new()
         .route("/health", get(health))
         .merge(routes::auth::router())
+        .merge(routes::admin::router())
         .merge(routes::llm::router())
         .merge(routes::billing::router())
         .merge(routes::support::router())
