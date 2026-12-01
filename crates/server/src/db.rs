@@ -1193,6 +1193,112 @@ pub async fn delete_session(pool: &SqlitePool, token_hash: &str) -> AppResult<()
     Ok(())
 }
 
+pub const DEFAULT_FREE_PRD_LIMIT: i64 = 2;
+
+pub async fn get_free_prd_limit(pool: &SqlitePool) -> AppResult<i64> {
+    let Some(val) = get_setting(pool, "free_prd_limit").await? else {
+        return Ok(DEFAULT_FREE_PRD_LIMIT);
+    };
+    let parsed = val
+        .as_i64()
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<i64>().ok()));
+    Ok(parsed.map(|n| n.max(0)).unwrap_or(DEFAULT_FREE_PRD_LIMIT))
+}
+
+pub async fn increment_prd_generations_used(pool: &SqlitePool, user_id: &str) -> AppResult<i64> {
+    let ts = now_iso();
+    sqlx::query(
+        "UPDATE users
+         SET prd_generations_used = prd_generations_used + 1, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&ts)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    let row = sqlx::query("SELECT prd_generations_used FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(row.try_get::<i64, _>("prd_generations_used").unwrap_or(0))
+}
+
+pub async fn find_user_by_stripe_customer(
+    pool: &SqlitePool,
+    customer_id: &str,
+) -> AppResult<Option<UserRow>> {
+    let row = sqlx::query_as::<_, UserRow>(
+        "SELECT id, email, password_hash, role, tier_override, subscription_status,
+                stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
+         FROM users WHERE stripe_customer_id = ?",
+    )
+    .bind(customer_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn update_user_subscription(
+    pool: &SqlitePool,
+    user_id: &str,
+    stripe_customer_id: Option<&str>,
+    subscription_status: &str,
+    current_period_end: Option<&str>,
+) -> AppResult<()> {
+    let ts = now_iso();
+    sqlx::query(
+        "UPDATE users
+         SET stripe_customer_id = COALESCE(?, stripe_customer_id),
+             subscription_status = ?,
+             current_period_end = COALESCE(?, current_period_end),
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(stripe_customer_id)
+    .bind(subscription_status)
+    .bind(current_period_end)
+    .bind(&ts)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn list_user_plan_summaries(
+    pool: &SqlitePool,
+    user_id: &str,
+) -> AppResult<Vec<crate::model::UserPlanSummary>> {
+    let rows = sqlx::query(
+        "SELECT p.id, p.title, p.idea, p.language, p.status, p.created_at, p.updated_at,
+                COUNT(d.id) AS document_count,
+                MAX(d.version) AS latest_version
+         FROM plans p
+         LEFT JOIN documents d ON d.plan_id = p.id
+         WHERE p.user_id = ?
+         GROUP BY p.id
+         ORDER BY p.updated_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| crate::model::UserPlanSummary {
+            id: r.try_get("id").unwrap_or_default(),
+            title: r.try_get("title").ok(),
+            idea: r.try_get("idea").unwrap_or_default(),
+            language: r.try_get("language").unwrap_or_else(|_| "ms".into()),
+            status: r.try_get("status").unwrap_or_else(|_| "draft".into()),
+            document_count: r.try_get("document_count").unwrap_or(0),
+            latest_version: r.try_get("latest_version").ok(),
+            created_at: r.try_get("created_at").unwrap_or_default(),
+            updated_at: r.try_get("updated_at").unwrap_or_default(),
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod entitlement_tests {
     use super::*;
@@ -1319,6 +1425,58 @@ mod rag_db_tests {
 
         let scanned = scan_rag_chunks(&pool, &plan.id, 10).await.unwrap();
         assert_eq!(scanned.len(), 2);
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod quota_and_subscription_db_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn free_prd_limit_defaults_and_user_quota_and_subscription_updates() {
+        let dir = std::env::temp_dir().join(format!("krafprd-quota-db-{}", new_id()));
+        let pool = init_pool(&dir).await.expect("pool");
+
+        assert_eq!(get_free_prd_limit(&pool).await.unwrap(), 2);
+
+        set_setting(&pool, "free_prd_limit", &serde_json::json!(5))
+            .await
+            .unwrap();
+        assert_eq!(get_free_prd_limit(&pool).await.unwrap(), 5);
+
+        let user = create_user(&pool, "quota@example.com", "hash", "user")
+            .await
+            .unwrap();
+        assert_eq!(user.prd_generations_used, 0);
+        assert!(!user.is_premium());
+        assert_eq!(user.effective_tier(), "free");
+
+        let used1 = increment_prd_generations_used(&pool, &user.id).await.unwrap();
+        assert_eq!(used1, 1);
+
+        update_user_subscription(
+            &pool,
+            &user.id,
+            Some("cus_123"),
+            "active",
+            Some("2026-12-31T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        let sub_user = find_user_by_stripe_customer(&pool, "cus_123")
+            .await
+            .unwrap()
+            .expect("user by stripe customer");
+        assert!(sub_user.is_premium());
+        assert_eq!(sub_user.effective_tier(), "subscription");
+        assert_eq!(
+            sub_user.current_period_end.as_deref(),
+            Some("2026-12-31T00:00:00Z")
+        );
 
         pool.close().await;
         let _ = std::fs::remove_dir_all(dir);

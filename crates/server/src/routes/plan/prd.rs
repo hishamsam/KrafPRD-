@@ -9,6 +9,7 @@ use axum::Json;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
+use crate::auth::OptionalAuthUser;
 use crate::db::{self, PlanPatch};
 use crate::error::{AppError, AppResult};
 use crate::llm;
@@ -17,7 +18,7 @@ use crate::prompts;
 use crate::rag::{self, RagStage};
 use crate::routes::AppState;
 
-use super::{msg, parse_byom, require_plan, sync_plan_model_meta};
+use super::{check_plan_access, msg, parse_byom, require_plan, sync_plan_model_meta};
 
 /* ----------------------------- sanitization ------------------------------ */
 
@@ -249,14 +250,34 @@ fn strip_leading_markdown_fence(chunk: &str) -> &str {
 
 pub(super) async fn generate_prd(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
     let plan = require_plan(&state, plan_id).await?;
+    check_plan_access(&plan, user.as_ref())?;
     let byom = parse_byom(&body)?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
     llm::assert_ready(&cfg)?;
+
+    if let Some(ref u) = user {
+        if !u.is_premium() {
+            let limit = db::get_free_prd_limit(&state.pool).await?;
+            if u.prd_generations_used >= limit {
+                return Err(AppError::new(
+                    axum::http::StatusCode::PAYMENT_REQUIRED,
+                    format!(
+                        "Had penjanaan PRD Percuma anda telah habis ({used}/{limit}). Langgan RM 12/bulan untuk penjanaan tanpa had dan menyokong kos pengehosan VPS. / Your Free Tier PRD generation quota is exhausted ({used}/{limit}). Subscribe for RM 12/month for unlimited PRDs and to support VPS hosting.",
+                        used = u.prd_generations_used,
+                        limit = limit,
+                    ),
+                )
+                .with_code("QUOTA_EXCEEDED"));
+            }
+        }
+        db::increment_prd_generations_used(&state.pool, &u.id).await?;
+    }
 
     db::update_plan(
         &state.pool,
@@ -451,10 +472,12 @@ pub(super) async fn generate_prd(
 
 pub(super) async fn continue_prd(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
     let plan = require_plan(&state, plan_id).await?;
+    check_plan_access(&plan, user.as_ref())?;
     let byom = parse_byom(&body)?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
@@ -881,5 +904,226 @@ mod tests {
         let cleaned = sanitize_prd_markdown(fenced);
         assert!(cleaned.contains("X --> Y"));
         assert_eq!(cleaned.matches("## 2.").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn free_tier_prd_quota_enforced_and_continue_does_not_increment() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::header::{COOKIE, SET_COOKIE};
+        use axum::http::{Request, StatusCode};
+        use axum::routing::post as axum_post;
+        use tower::ServiceExt;
+
+        // Tiny local mock OpenAI SSE endpoint so generate_prd / continue_prd succeed end-to-end.
+        let mock_app = axum::Router::new().route(
+            "/chat/completions",
+            axum_post(|| async {
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"# Mock PRD\\n\\n## 1. Ringkasan\\nHello\\n\\n## 13. Glosarium\\n- KrafPRD\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    sse,
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!("krafprd-quota-route-{}", db::new_id()));
+        let pool = db::init_pool(&dir).await.unwrap();
+        let state = AppState::new(pool, crate::config::Config::from_env());
+        let app = axum::Router::new()
+            .nest(
+                "/api",
+                crate::routes::auth::router().merge(crate::routes::plan::router()),
+            )
+            .with_state(state.clone());
+
+        // Register a Free Tier user.
+        let reg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"email":"quota-user@example.com","password":"password123"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg_res.status(), StatusCode::CREATED);
+        let cookie = reg_res
+            .headers()
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Create an owned plan.
+        let plan_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/create")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(json!({"idea":"Cafe POS","language":"en"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(plan_res.status(), StatusCode::OK);
+        let plan_json: Value =
+            serde_json::from_slice(&to_bytes(plan_res.into_body(), 1024 * 64).await.unwrap())
+                .unwrap();
+        let plan_id = plan_json["planId"].as_str().unwrap().to_string();
+
+        let byom = json!({
+            "useServerDefault": false,
+            "provider": "custom",
+            "protocol": "openai",
+            "baseUrl": format!("http://{addr}"),
+            "apiKey": "sk-test",
+            "model": "gpt-test",
+            "prdModel": "gpt-test"
+        });
+
+        // 1st PRD generation -> succeeds and increments prd_generations_used to 1.
+        let g1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/generate")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(json!({"planId": plan_id, "byom": byom}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(g1.status(), StatusCode::OK);
+        let _ = to_bytes(g1.into_body(), 1024 * 256).await.unwrap();
+
+        let u1 = db::find_user_by_email(&state.pool, "quota-user@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(u1.prd_generations_used, 1);
+
+        // continue_prd -> succeeds and does NOT increment prd_generations_used.
+        let c1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/prd/continue")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(
+                        json!({"planId": plan_id, "content": "# Mock PRD", "byom": byom}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(c1.status(), StatusCode::OK);
+        let _ = to_bytes(c1.into_body(), 1024 * 256).await.unwrap();
+
+        let u_after_cont = db::find_user_by_email(&state.pool, "quota-user@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(u_after_cont.prd_generations_used, 1);
+
+        // 2nd PRD generation -> succeeds and increments prd_generations_used to 2 (default limit).
+        let g2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/generate")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(json!({"planId": plan_id, "byom": byom}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(g2.status(), StatusCode::OK);
+        let _ = to_bytes(g2.into_body(), 1024 * 256).await.unwrap();
+
+        // 3rd PRD generation -> blocked with 402 + QUOTA_EXCEEDED.
+        let g3 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/generate")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(json!({"planId": plan_id, "byom": byom}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(g3.status(), StatusCode::PAYMENT_REQUIRED);
+        let g3_json: Value =
+            serde_json::from_slice(&to_bytes(g3.into_body(), 1024 * 64).await.unwrap()).unwrap();
+        assert_eq!(g3_json["code"], "QUOTA_EXCEEDED");
+
+        // Existing PRD remains readable and manually editable.
+        let save_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/save-document")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(
+                        json!({"planId": plan_id, "content": "# Edited PRD"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(save_res.status(), StatusCode::OK);
+
+        // Upgrading user to active subscription unlocks PRD generation again.
+        db::update_user_subscription(&state.pool, &u1.id, Some("cus_sub1"), "active", None)
+            .await
+            .unwrap();
+        let g4 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/generate")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(json!({"planId": plan_id, "byom": byom}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(g4.status(), StatusCode::OK);
+
+        state.pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

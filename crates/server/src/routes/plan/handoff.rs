@@ -4,6 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 
+use crate::auth::OptionalAuthUser;
 use crate::db;
 use crate::error::AppResult;
 use crate::model::{GeneratedTask, Plan};
@@ -14,6 +15,7 @@ use super::require_plan;
 
 pub(super) async fn agent_handoff(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Path(plan_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -26,15 +28,16 @@ pub(super) async fn agent_handoff(
     let tasks = db::list_tasks(&state.pool, &plan.id).await?;
     let include_context7 = query.get("context7").map(|v| v != "0").unwrap_or(true);
 
-    // Paid access: either a valid token from a purchase, or a recorded entitlement.
-    let paid = match query.get("token").map(String::as_str).filter(|t| !t.is_empty()) {
-        Some(token) => matches!(
-            db::resolve_access_token(&state.pool, token, "handoff").await?,
-            Some(owner) if owner == plan.id
-        ),
-        None => db::has_entitlement(&state.pool, &plan.id, "handoff").await?
-            || db::has_entitlement(&state.pool, &plan.id, "both").await?,
-    };
+    // Paid access: active subscription / free_premium, valid token, or recorded entitlement.
+    let paid = user.as_ref().is_some_and(|u| u.is_premium())
+        || match query.get("token").map(String::as_str).filter(|t| !t.is_empty()) {
+            Some(token) => matches!(
+                db::resolve_access_token(&state.pool, token, "handoff").await?,
+                Some(owner) if owner == plan.id
+            ),
+            None => db::has_entitlement(&state.pool, &plan.id, "handoff").await?
+                || db::has_entitlement(&state.pool, &plan.id, "both").await?,
+        };
     let en = plan.language == "en";
     if !paid {
         return Ok((

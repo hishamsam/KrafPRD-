@@ -429,6 +429,40 @@ pub struct UserRow {
     pub updated_at: String,
 }
 
+impl UserRow {
+    pub fn has_active_subscription(&self) -> bool {
+        matches!(self.subscription_status.as_str(), "active" | "trialing")
+    }
+
+    pub fn is_premium(&self) -> bool {
+        self.tier_override == "free_premium" || self.has_active_subscription()
+    }
+
+    pub fn effective_tier(&self) -> &'static str {
+        if self.tier_override == "free_premium" {
+            "free_premium"
+        } else if self.has_active_subscription() {
+            "subscription"
+        } else {
+            "free"
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserPlanSummary {
+    pub id: String,
+    pub title: Option<String>,
+    pub idea: String,
+    pub language: String,
+    pub status: String,
+    pub document_count: i64,
+    pub latest_version: Option<i64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicUser {

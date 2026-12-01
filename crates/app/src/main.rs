@@ -13,6 +13,7 @@ use leptos_router::components::{Route, Router, Routes};
 use leptos_router::path;
 
 use crate::components::{AuthModal, ByomDrawer, HistoryDrawer, ToastHost};
+use crate::pages::dashboard::DashboardPage;
 use crate::pages::home::HomePage;
 use crate::pages::tasks::TasksWorkspace;
 use crate::pages::wizard::PlanWizard;
@@ -24,10 +25,22 @@ fn App() -> impl IntoView {
     store.load_providers();
     store.load_session();
 
+    // Support `#/dashboard` hash URLs by normalizing to `/dashboard`.
+    if let Some(window) = web_sys::window() {
+        if let Ok(hash) = window.location().hash() {
+            if hash == "#/dashboard" {
+                let _ = window.history().and_then(|h| {
+                    h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/dashboard"))
+                });
+            }
+        }
+    }
+
     view! {
         <Router>
             <Routes fallback=|| view! { <NotFound/> }>
                 <Route path=path!("/") view=HomePage/>
+                <Route path=path!("/dashboard") view=DashboardPage/>
                 <Route path=path!("/plans/:id") view=PlanWizard/>
                 <Route path=path!("/plans/:id/tasks") view=TasksWorkspace/>
             </Routes>

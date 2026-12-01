@@ -109,6 +109,12 @@ pub fn TopBar(
                         <Icon name="chevron-down" size=14/>
                     </button>
 
+                    {move || store.user.get().map(|_| view! {
+                        <a class="btn ghost sm dashboard-link" href="/dashboard">
+                            {move || strings(lang.get()).nav_dashboard}
+                        </a>
+                    })}
+
                     <button
                         class="auth-pill"
                         on:click=move |_| store.auth_open.set(true)
@@ -567,6 +573,13 @@ pub fn AuthModal() -> impl IntoView {
                         <p class="muted small">{move || strings(lang.get()).auth_signed_in_as}</p>
                         <p class="auth-account-email"><strong>{u.email}</strong></p>
                         <div class="modal-actions">
+                            <a
+                                class="btn primary"
+                                href="/dashboard"
+                                on:click=move |_| store.auth_open.set(false)
+                            >
+                                {move || strings(lang.get()).nav_dashboard}
+                            </a>
                             <button class="btn ghost" on:click=sign_out disabled=move || busy.get()>
                                 {move || strings(lang.get()).auth_sign_out}
                             </button>

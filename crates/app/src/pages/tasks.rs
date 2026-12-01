@@ -732,10 +732,14 @@ pub fn TasksWorkspace() -> impl IntoView {
                                 if id.is_empty() {
                                     return;
                                 }
+                                if store.user.get_untracked().is_none() {
+                                    store.auth_open.set(true);
+                                    return;
+                                }
                                 purchasing.set(true);
                                 let store = store;
                                 leptos::task::spawn_local(async move {
-                                    match crate::api::purchase_handoff(&id).await {
+                                    match crate::api::create_subscription_checkout().await {
                                         Ok(url) => {
                                             let _ = web_sys::window()
                                                 .and_then(|w| w.open_with_url_and_target(&url, "_blank").ok());

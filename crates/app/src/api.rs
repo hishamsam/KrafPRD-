@@ -62,12 +62,48 @@ pub async fn purchase_handoff(plan_id: &str) -> Result<String, String> {
         .ok_or_else(|| strings(current_lang()).err_no_checkout_url.to_string())
 }
 
+pub const QUOTA_EXCEEDED_PREFIX: &str = "[QUOTA_EXCEEDED] ";
+
+pub fn is_quota_exceeded_error(message: &str) -> bool {
+    message.starts_with(QUOTA_EXCEEDED_PREFIX)
+}
+
+pub fn strip_quota_prefix(message: &str) -> &str {
+    message.strip_prefix(QUOTA_EXCEEDED_PREFIX).unwrap_or(message)
+}
+
+pub async fn get_dashboard() -> Result<DashboardData, String> {
+    get("/dashboard").await
+}
+
+pub async fn create_subscription_checkout() -> Result<String, String> {
+    let value: Value = post("/billing/subscribe", &serde_json::json!({})).await?;
+    value
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| strings(current_lang()).err_no_checkout_url.to_string())
+}
+
+pub async fn create_portal_session() -> Result<String, String> {
+    let value: Value = post("/billing/portal", &serde_json::json!({})).await?;
+    value
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| strings(current_lang()).err_no_checkout_url.to_string())
+}
 
 async fn parse_error(response: gloo_net::http::Response) -> String {
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     if let Ok(value) = serde_json::from_str::<Value>(&body) {
         if let Some(message) = value.get("error").and_then(Value::as_str) {
+            let is_quota = status == 402
+                || value.get("code").and_then(Value::as_str) == Some("QUOTA_EXCEEDED");
+            if is_quota {
+                return format!("{QUOTA_EXCEEDED_PREFIX}{message}");
+            }
             return message.to_string();
         }
     }
