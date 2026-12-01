@@ -3243,3 +3243,217 @@ textarea.inline-input {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.handoff-skills-panel {
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.handoff-skills-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.handoff-skills-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.handoff-skills-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px 14px;
+}
+
+.skill-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.skill-toggle input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
+.handoff-skills-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.handoff-cli-preview {
+  flex: 1 1 360px;
+  font-size: 0.78rem;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.handoff-skills-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.handoff-preview-box {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 320px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media print {
+  @page {
+    margin: 16mm 14mm;
+  }
+
+  html,
+  body,
+  .app-shell,
+  .wizard-shell,
+  .wizard-body,
+  .prd-main,
+  .prd-canvas,
+  .prd-doc {
+    background: #ffffff !important;
+    color: #111827 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    width: 100% !important;
+    max-width: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    display: block !important;
+  }
+
+  .topbar,
+  .prd-head,
+  .outline-rail,
+  .prd-footer,
+  .chat-rail,
+  .streaming-banner,
+  .quota-lock-card,
+  .pdf-upgrade-card,
+  .toast,
+  .modal-backdrop,
+  .drawer-backdrop,
+  .mermaid-controls,
+  .mermaid-actions,
+  button {
+    display: none !important;
+  }
+
+  .md-doc,
+  .markdown-body {
+    font-size: 11pt;
+    line-height: 1.55;
+    color: #111827 !important;
+  }
+
+  .md-doc h1,
+  .md-doc h2,
+  .md-doc h3,
+  .md-doc h4,
+  .markdown-body h1,
+  .markdown-body h2,
+  .markdown-body h3,
+  .markdown-body h4 {
+    color: #0f172a !important;
+    page-break-after: avoid;
+    break-after: avoid;
+  }
+
+  .md-doc table,
+  .markdown-body table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    margin: 12pt 0 !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .md-doc thead,
+  .markdown-body thead {
+    display: table-header-group;
+  }
+
+  .md-doc tr,
+  .markdown-body tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .md-doc th,
+  .md-doc td,
+  .markdown-body th,
+  .markdown-body td {
+    border: 1px solid #cbd5e1 !important;
+    padding: 6pt 8pt !important;
+    text-align: left;
+    color: #111827 !important;
+    background: transparent !important;
+  }
+
+  .md-doc th,
+  .markdown-body th {
+    background: #f1f5f9 !important;
+    font-weight: 600;
+  }
+
+  .md-doc pre,
+  .md-doc code,
+  .markdown-body pre,
+  .markdown-body code {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .mermaid,
+  .mermaid-wrap,
+  .mermaid svg,
+  .mermaid-wrap svg {
+    max-width: 100% !important;
+    height: auto !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+}

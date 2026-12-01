@@ -49,6 +49,23 @@ pub async fn get_entitlements(plan_id: &str) -> Result<Entitlements, String> {
     get(&format!("/plan/{plan_id}/entitlements")).await
 }
 
+pub async fn fetch_agent_handoff(plan_id: &str, query: &str) -> Result<String, String> {
+    let url = if query.is_empty() {
+        format!("{API}/plan/{plan_id}/agent-handoff")
+    } else {
+        format!("{API}/plan/{plan_id}/agent-handoff?{query}")
+    };
+    let response = Request::get(&url)
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
+    let text = response.text().await.map_err(|err| err.to_string())?;
+    if !response.ok() {
+        return Err(text);
+    }
+    Ok(text)
+}
+
 pub async fn purchase_handoff(plan_id: &str) -> Result<String, String> {
     let value: Value = post(
         &format!("/plan/{plan_id}/purchase-link"),
