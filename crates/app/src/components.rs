@@ -625,7 +625,6 @@ pub fn AuthModal() -> impl IntoView {
                         <label class="field">
                             <span>{move || strings(lang.get()).auth_email}</span>
                             <input
-                                class="mono-input"
                                 type="email"
                                 required=true
                                 autocomplete="email"
@@ -636,7 +635,6 @@ pub fn AuthModal() -> impl IntoView {
                         <label class="field">
                             <span>{move || strings(lang.get()).auth_password}</span>
                             <input
-                                class="mono-input"
                                 type="password"
                                 required=true
                                 autocomplete=move || if mode_register.get() { "new-password" } else { "current-password" }
@@ -819,4 +817,23 @@ pub async fn read_file_as_text(file: web_sys::File) -> Option<String> {
     let promise = file.text();
     let value = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
     value.as_string()
+}
+
+/// Starts a Stripe subscription checkout session and redirects the current window.
+pub fn start_subscription_checkout(store: crate::store::AppStore, busy: RwSignal<bool>) {
+    if busy.get_untracked() {
+        return;
+    }
+    busy.set(true);
+    leptos::task::spawn_local(async move {
+        match crate::api::create_subscription_checkout().await {
+            Ok(url) => {
+                if let Some(w) = web_sys::window() {
+                    let _ = w.location().set_href(&url);
+                }
+            }
+            Err(err) => store.notify(err),
+        }
+        busy.set(false);
+    });
 }

@@ -33,11 +33,7 @@ pub fn TasksWorkspace() -> impl IntoView {
     let paid = RwSignal::new(crate::api::Entitlements::default());
     let purchasing = RwSignal::new(false);
     let progress = RwSignal::new(Option::<GenerateJob>::None);
-    let skill_context7 = RwSignal::new(true);
-    let skill_security = RwSignal::new(true);
-    let skill_playwright = RwSignal::new(true);
-    let skill_impeccable = RwSignal::new(true);
-    let skill_quality = RwSignal::new(true);
+    let skills = HandoffSkillSelection::new();
     let handoff_panel_open = RwSignal::new(true);
     let handoff_preview_text = RwSignal::new(Option::<String>::None);
     let handoff_fetching = RwSignal::new(false);
@@ -101,9 +97,7 @@ pub fn TasksWorkspace() -> impl IntoView {
             }
             match result {
                 Ok(loaded) => {
-                    let web = is_web_stack(&loaded.plan);
-                    skill_playwright.set(web);
-                    skill_impeccable.set(web);
+                    skills.set_web_defaults(is_web_stack(&loaded.plan));
                     tasks.set(loaded.tasks.clone());
                     payload.set(loaded);
                 }
@@ -687,14 +681,7 @@ pub fn TasksWorkspace() -> impl IntoView {
                         <button class="btn ghost sm" on:click=move |_| {
                             let handoff = paid.get_untracked();
                             let id = plan_id.get_untracked();
-                            let q = build_handoff_query(
-                                skill_context7.get_untracked(),
-                                skill_security.get_untracked(),
-                                skill_playwright.get_untracked(),
-                                skill_impeccable.get_untracked(),
-                                skill_quality.get_untracked(),
-                                handoff.handoff_token.as_deref(),
-                            );
+                            let q = skills.query_untracked(handoff.handoff_token.as_deref());
                             let cmd = build_connected_cli(&id, &q);
                             copy_to_clipboard(&cmd);
                             if handoff.has_handoff() {
@@ -866,63 +853,22 @@ pub fn TasksWorkspace() -> impl IntoView {
                                 </button>
                             </div>
                             <div class="handoff-skills-grid">
-                                <label class="skill-toggle">
-                                    <input
-                                        type="checkbox"
-                                        data-skill="context7"
-                                        prop:checked=move || skill_context7.get()
-                                        on:change=move |ev| skill_context7.set(event_checked(&ev))
-                                    />
-                                    <span>{move || strings(lang.get()).tasks_skill_context7}</span>
-                                </label>
-                                <label class="skill-toggle">
-                                    <input
-                                        type="checkbox"
-                                        data-skill="security"
-                                        prop:checked=move || skill_security.get()
-                                        on:change=move |ev| skill_security.set(event_checked(&ev))
-                                    />
-                                    <span>{move || strings(lang.get()).tasks_skill_security}</span>
-                                </label>
-                                <label class="skill-toggle">
-                                    <input
-                                        type="checkbox"
-                                        data-skill="playwright"
-                                        prop:checked=move || skill_playwright.get()
-                                        on:change=move |ev| skill_playwright.set(event_checked(&ev))
-                                    />
-                                    <span>{move || strings(lang.get()).tasks_skill_playwright}</span>
-                                </label>
-                                <label class="skill-toggle">
-                                    <input
-                                        type="checkbox"
-                                        data-skill="impeccable"
-                                        prop:checked=move || skill_impeccable.get()
-                                        on:change=move |ev| skill_impeccable.set(event_checked(&ev))
-                                    />
-                                    <span>{move || strings(lang.get()).tasks_skill_impeccable}</span>
-                                </label>
-                                <label class="skill-toggle">
-                                    <input
-                                        type="checkbox"
-                                        data-skill="quality"
-                                        prop:checked=move || skill_quality.get()
-                                        on:change=move |ev| skill_quality.set(event_checked(&ev))
-                                    />
-                                    <span>{move || strings(lang.get()).tasks_skill_quality}</span>
-                                </label>
+                                {skills.toggles().into_iter().map(|(key, sig, label_fn)| view! {
+                                    <label class="skill-toggle">
+                                        <input
+                                            type="checkbox"
+                                            data-skill=key
+                                            prop:checked=move || sig.get()
+                                            on:change=move |ev| sig.set(event_checked(&ev))
+                                        />
+                                        <span>{move || label_fn(strings(lang.get()))}</span>
+                                    </label>
+                                }).collect_view()}
                             </div>
                             <div class="handoff-skills-actions">
                                 <code class="handoff-cli-preview" data-testid="handoff-cli-preview">
                                     {move || {
-                                        let q = build_handoff_query(
-                                            skill_context7.get(),
-                                            skill_security.get(),
-                                            skill_playwright.get(),
-                                            skill_impeccable.get(),
-                                            skill_quality.get(),
-                                            paid.get().handoff_token.as_deref(),
-                                        );
+                                        let q = skills.query(paid.get().handoff_token.as_deref());
                                         build_connected_cli(&plan_id.get(), &q)
                                     }}
                                 </code>
@@ -933,23 +879,15 @@ pub fn TasksWorkspace() -> impl IntoView {
                                         disabled=move || handoff_fetching.get()
                                         data-testid="handoff-preview-btn"
                                         on:click=move |_| {
-                                            let id = plan_id.get_untracked();
-                                            let q = build_handoff_query(
-                                                skill_context7.get_untracked(),
-                                                skill_security.get_untracked(),
-                                                skill_playwright.get_untracked(),
-                                                skill_impeccable.get_untracked(),
-                                                skill_quality.get_untracked(),
-                                                paid.get_untracked().handoff_token.as_deref(),
+                                            let q = skills.query_untracked(paid.get_untracked().handoff_token.as_deref());
+                                            trigger_handoff_fetch(
+                                                plan_id.get_untracked(),
+                                                q,
+                                                handoff_fetching,
+                                                handoff_preview_text,
+                                                store,
+                                                None,
                                             );
-                                            handoff_fetching.set(true);
-                                            leptos::task::spawn_local(async move {
-                                                match crate::api::fetch_agent_handoff(&id, &q).await {
-                                                    Ok(md) => handoff_preview_text.set(Some(md)),
-                                                    Err(err) => store.notify(err),
-                                                }
-                                                handoff_fetching.set(false);
-                                            });
                                         }
                                     >
                                         <Icon name="doc" size=14/>
@@ -961,32 +899,16 @@ pub fn TasksWorkspace() -> impl IntoView {
                                         disabled=move || handoff_fetching.get()
                                         data-testid="handoff-copy-md-btn"
                                         on:click=move |_| {
-                                            let id = plan_id.get_untracked();
-                                            let is_paid = paid.get_untracked().has_handoff();
-                                            let q = build_handoff_query(
-                                                skill_context7.get_untracked(),
-                                                skill_security.get_untracked(),
-                                                skill_playwright.get_untracked(),
-                                                skill_impeccable.get_untracked(),
-                                                skill_quality.get_untracked(),
-                                                paid.get_untracked().handoff_token.as_deref(),
+                                            let handoff = paid.get_untracked();
+                                            let q = skills.query_untracked(handoff.handoff_token.as_deref());
+                                            trigger_handoff_fetch(
+                                                plan_id.get_untracked(),
+                                                q,
+                                                handoff_fetching,
+                                                handoff_preview_text,
+                                                store,
+                                                Some(handoff.has_handoff()),
                                             );
-                                            handoff_fetching.set(true);
-                                            leptos::task::spawn_local(async move {
-                                                match crate::api::fetch_agent_handoff(&id, &q).await {
-                                                    Ok(md) => {
-                                                        copy_to_clipboard(&md);
-                                                        handoff_preview_text.set(Some(md));
-                                                        store.notify(if is_paid {
-                                                            strings(lang.get_untracked()).common_copied
-                                                        } else {
-                                                            strings(lang.get_untracked()).tasks_preview_copied
-                                                        });
-                                                    }
-                                                    Err(err) => store.notify(err),
-                                                }
-                                                handoff_fetching.set(false);
-                                            });
                                         }
                                     >
                                         <Icon name="copy" size=14/>
@@ -1082,6 +1004,93 @@ fn is_web_stack(plan: &Plan) -> bool {
         .iter()
         .any(|kw| combined.contains(kw));
     !has_cli_hint
+}
+
+#[derive(Clone, Copy)]
+struct HandoffSkillSelection {
+    context7: RwSignal<bool>,
+    security: RwSignal<bool>,
+    playwright: RwSignal<bool>,
+    impeccable: RwSignal<bool>,
+    quality: RwSignal<bool>,
+}
+
+impl HandoffSkillSelection {
+    fn new() -> Self {
+        Self {
+            context7: RwSignal::new(true),
+            security: RwSignal::new(true),
+            playwright: RwSignal::new(true),
+            impeccable: RwSignal::new(true),
+            quality: RwSignal::new(true),
+        }
+    }
+
+    fn set_web_defaults(&self, web: bool) {
+        self.playwright.set(web);
+        self.impeccable.set(web);
+    }
+
+    fn toggles(&self) -> [(&'static str, RwSignal<bool>, fn(&'static crate::i18n::T) -> &'static str); 5] {
+        [
+            ("context7", self.context7, |t| t.tasks_skill_context7),
+            ("security", self.security, |t| t.tasks_skill_security),
+            ("playwright", self.playwright, |t| t.tasks_skill_playwright),
+            ("impeccable", self.impeccable, |t| t.tasks_skill_impeccable),
+            ("quality", self.quality, |t| t.tasks_skill_quality),
+        ]
+    }
+
+    fn query(&self, token: Option<&str>) -> String {
+        build_handoff_query(
+            self.context7.get(),
+            self.security.get(),
+            self.playwright.get(),
+            self.impeccable.get(),
+            self.quality.get(),
+            token,
+        )
+    }
+
+    fn query_untracked(&self, token: Option<&str>) -> String {
+        build_handoff_query(
+            self.context7.get_untracked(),
+            self.security.get_untracked(),
+            self.playwright.get_untracked(),
+            self.impeccable.get_untracked(),
+            self.quality.get_untracked(),
+            token,
+        )
+    }
+}
+
+fn trigger_handoff_fetch(
+    plan_id: String,
+    query: String,
+    handoff_fetching: RwSignal<bool>,
+    handoff_preview_text: RwSignal<Option<String>>,
+    store: crate::store::AppStore,
+    copy_with_paid: Option<bool>,
+) {
+    handoff_fetching.set(true);
+    leptos::task::spawn_local(async move {
+        match crate::api::fetch_agent_handoff(&plan_id, &query).await {
+            Ok(md) => {
+                if let Some(is_paid) = copy_with_paid {
+                    copy_to_clipboard(&md);
+                    let t = strings(store.lang.get_untracked());
+                    store.notify(if is_paid {
+                        t.common_copied
+                    } else {
+                        t.tasks_preview_copied
+                    });
+                }
+                handoff_preview_text.set(Some(md));
+            }
+            Err(err) => store.notify(err),
+        }
+        handoff_fetching.set(false);
+    });
 }
 
 fn build_handoff_query(

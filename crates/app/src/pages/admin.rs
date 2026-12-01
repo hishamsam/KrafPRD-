@@ -2,19 +2,9 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::{ErrorAlert, Spinner, TopBar};
-use crate::i18n::strings;
+use crate::i18n::{strings, sub_status_label, tier_label};
 use crate::store::use_store;
 use crate::types::{AdminAnalytics, AdminUserSummary};
-use crate::utils::Lang;
-
-fn tier_label(lang: Lang, tier: &str) -> &'static str {
-    let t = strings(lang);
-    match tier {
-        "subscription" => t.dash_tier_sub,
-        "free_premium" => t.dash_tier_free_premium,
-        _ => t.dash_tier_free,
-    }
-}
 
 #[component]
 pub fn AdminPage() -> impl IntoView {
@@ -285,6 +275,7 @@ pub fn AdminPage() -> impl IntoView {
                                                                 let override_val = u.tier_override.clone();
                                                                 let override_for_btn = u.tier_override.clone();
                                                                 let eff_tier = u.effective_tier.clone();
+                                                                let sub_status = u.subscription_status.clone();
                                                                 let is_free_prem = override_val == "free_premium";
                                                                 let is_prem = eff_tier != "free";
                                                                 view! {
@@ -292,7 +283,7 @@ pub fn AdminPage() -> impl IntoView {
                                                                         <td>
                                                                             <span class="admin-user-email">{u.email}</span>
                                                                             {(u.role == "admin").then(|| view! {
-                                                                                <span class="admin-role-tag">"admin"</span>
+                                                                                <span class="admin-role-tag">{move || strings(lang.get()).role_admin}</span>
                                                                             })}
                                                                         </td>
                                                                         <td>
@@ -300,7 +291,7 @@ pub fn AdminPage() -> impl IntoView {
                                                                                 {move || tier_label(lang.get(), &eff_tier)}
                                                                             </span>
                                                                         </td>
-                                                                        <td>{u.subscription_status}</td>
+                                                                        <td>{move || sub_status_label(lang.get(), &sub_status)}</td>
                                                                         <td>{u.prd_generations_used}</td>
                                                                         <td>
                                                                             <button

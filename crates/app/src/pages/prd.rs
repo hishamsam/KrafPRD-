@@ -973,18 +973,7 @@ pub fn PrdStep() -> impl IntoView {
                                                 store.auth_open.set(true);
                                                 return;
                                             }
-                                            upgrade_busy.set(true);
-                                            leptos::task::spawn_local(async move {
-                                                match crate::api::create_subscription_checkout().await {
-                                                    Ok(url) => {
-                                                        if let Some(w) = web_sys::window() {
-                                                            let _ = w.location().set_href(&url);
-                                                        }
-                                                    }
-                                                    Err(msg) => store.notify(msg),
-                                                }
-                                                upgrade_busy.set(false);
-                                            });
+                                            crate::components::start_subscription_checkout(store, upgrade_busy);
                                         }
                                     >
                                         <Icon name="sparkles" size=15/>
