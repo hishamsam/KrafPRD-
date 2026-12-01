@@ -33,6 +33,14 @@ pub fn TasksWorkspace() -> impl IntoView {
     let paid = RwSignal::new(crate::api::Entitlements::default());
     let purchasing = RwSignal::new(false);
     let progress = RwSignal::new(Option::<GenerateJob>::None);
+    let skill_context7 = RwSignal::new(true);
+    let skill_security = RwSignal::new(true);
+    let skill_playwright = RwSignal::new(true);
+    let skill_impeccable = RwSignal::new(true);
+    let skill_quality = RwSignal::new(true);
+    let handoff_panel_open = RwSignal::new(true);
+    let handoff_preview_text = RwSignal::new(Option::<String>::None);
+    let handoff_fetching = RwSignal::new(false);
 
     // Percentage for the inline generation progress. The server reports finished
     // features only, so the roadmap's feature count is the total.
@@ -93,6 +101,9 @@ pub fn TasksWorkspace() -> impl IntoView {
             }
             match result {
                 Ok(loaded) => {
+                    let web = is_web_stack(&loaded.plan);
+                    skill_playwright.set(web);
+                    skill_impeccable.set(web);
                     tasks.set(loaded.tasks.clone());
                     payload.set(loaded);
                 }
@@ -676,18 +687,20 @@ pub fn TasksWorkspace() -> impl IntoView {
                         <button class="btn ghost sm" on:click=move |_| {
                             let handoff = paid.get_untracked();
                             let id = plan_id.get_untracked();
-                            match handoff.handoff_token.as_deref() {
-                                Some(token) => {
-                                    let cmd = build_connected_cli(&id, Some(token));
-                                    copy_to_clipboard(&cmd);
-                                    store.notify(strings(lang.get_untracked()).common_copied);
-                                }
-                                // Unpaid: one way in — buy, or see the preview.
-                                None => {
-                                    let cmd = build_connected_cli(&id, None);
-                                    copy_to_clipboard(&cmd);
-                                    store.notify(strings(lang.get_untracked()).tasks_preview_copied);
-                                }
+                            let q = build_handoff_query(
+                                skill_context7.get_untracked(),
+                                skill_security.get_untracked(),
+                                skill_playwright.get_untracked(),
+                                skill_impeccable.get_untracked(),
+                                skill_quality.get_untracked(),
+                                handoff.handoff_token.as_deref(),
+                            );
+                            let cmd = build_connected_cli(&id, &q);
+                            copy_to_clipboard(&cmd);
+                            if handoff.has_handoff() {
+                                store.notify(strings(lang.get_untracked()).common_copied);
+                            } else {
+                                store.notify(strings(lang.get_untracked()).tasks_preview_copied);
                             }
                         }>
                             <Icon name="external"/>{move || if paid.get().has_handoff() {
@@ -695,6 +708,13 @@ pub fn TasksWorkspace() -> impl IntoView {
                             } else {
                                 strings(lang.get()).tasks_copy_preview
                             }}
+                        </button>
+                        <button
+                            class=move || if handoff_panel_open.get() { "btn ghost sm active" } else { "btn ghost sm" }
+                            data-testid="handoff-skills-toggle"
+                            on:click=move |_| handoff_panel_open.update(|v| *v = !*v)
+                        >
+                            <Icon name="settings"/>{move || strings(lang.get()).tasks_handoff_panel_title}
                         </button>
                     </Show>
                     <button class="btn ghost sm" on:click=move |_| generate.run(()) disabled=move || generating.get()>
@@ -819,6 +839,171 @@ pub fn TasksWorkspace() -> impl IntoView {
             </Show>
 
             <Show when=move || !loading.get() && !tasks.get().is_empty()>
+                {move || handoff_panel_open.get().then(|| view! {
+                    <div class="tasks-tab wide-tab" style="padding-bottom:0">
+                        <section class="handoff-skills-panel" data-testid="handoff-skills-panel">
+                            <div class="handoff-skills-head">
+                                <div>
+                                    <div class="handoff-skills-title-row">
+                                        <strong>{move || strings(lang.get()).tasks_handoff_panel_title}</strong>
+                                        <span class=move || if paid.get().has_handoff() { "tier-badge premium" } else { "tier-badge free" }>
+                                            {move || if paid.get().has_handoff() {
+                                                strings(lang.get()).tasks_handoff_full_badge
+                                            } else {
+                                                strings(lang.get()).tasks_handoff_preview_badge
+                                            }}
+                                        </span>
+                                    </div>
+                                    <p class="muted small">{move || strings(lang.get()).tasks_handoff_panel_subtitle}</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="icon-btn sm"
+                                    aria-label=move || strings(lang.get()).common_close
+                                    on:click=move |_| handoff_panel_open.set(false)
+                                >
+                                    <Icon name="x" size=14/>
+                                </button>
+                            </div>
+                            <div class="handoff-skills-grid">
+                                <label class="skill-toggle">
+                                    <input
+                                        type="checkbox"
+                                        data-skill="context7"
+                                        prop:checked=move || skill_context7.get()
+                                        on:change=move |ev| skill_context7.set(event_checked(&ev))
+                                    />
+                                    <span>{move || strings(lang.get()).tasks_skill_context7}</span>
+                                </label>
+                                <label class="skill-toggle">
+                                    <input
+                                        type="checkbox"
+                                        data-skill="security"
+                                        prop:checked=move || skill_security.get()
+                                        on:change=move |ev| skill_security.set(event_checked(&ev))
+                                    />
+                                    <span>{move || strings(lang.get()).tasks_skill_security}</span>
+                                </label>
+                                <label class="skill-toggle">
+                                    <input
+                                        type="checkbox"
+                                        data-skill="playwright"
+                                        prop:checked=move || skill_playwright.get()
+                                        on:change=move |ev| skill_playwright.set(event_checked(&ev))
+                                    />
+                                    <span>{move || strings(lang.get()).tasks_skill_playwright}</span>
+                                </label>
+                                <label class="skill-toggle">
+                                    <input
+                                        type="checkbox"
+                                        data-skill="impeccable"
+                                        prop:checked=move || skill_impeccable.get()
+                                        on:change=move |ev| skill_impeccable.set(event_checked(&ev))
+                                    />
+                                    <span>{move || strings(lang.get()).tasks_skill_impeccable}</span>
+                                </label>
+                                <label class="skill-toggle">
+                                    <input
+                                        type="checkbox"
+                                        data-skill="quality"
+                                        prop:checked=move || skill_quality.get()
+                                        on:change=move |ev| skill_quality.set(event_checked(&ev))
+                                    />
+                                    <span>{move || strings(lang.get()).tasks_skill_quality}</span>
+                                </label>
+                            </div>
+                            <div class="handoff-skills-actions">
+                                <code class="handoff-cli-preview" data-testid="handoff-cli-preview">
+                                    {move || {
+                                        let q = build_handoff_query(
+                                            skill_context7.get(),
+                                            skill_security.get(),
+                                            skill_playwright.get(),
+                                            skill_impeccable.get(),
+                                            skill_quality.get(),
+                                            paid.get().handoff_token.as_deref(),
+                                        );
+                                        build_connected_cli(&plan_id.get(), &q)
+                                    }}
+                                </code>
+                                <div class="handoff-skills-btns">
+                                    <button
+                                        type="button"
+                                        class="btn ghost sm"
+                                        disabled=move || handoff_fetching.get()
+                                        data-testid="handoff-preview-btn"
+                                        on:click=move |_| {
+                                            let id = plan_id.get_untracked();
+                                            let q = build_handoff_query(
+                                                skill_context7.get_untracked(),
+                                                skill_security.get_untracked(),
+                                                skill_playwright.get_untracked(),
+                                                skill_impeccable.get_untracked(),
+                                                skill_quality.get_untracked(),
+                                                paid.get_untracked().handoff_token.as_deref(),
+                                            );
+                                            handoff_fetching.set(true);
+                                            leptos::task::spawn_local(async move {
+                                                match crate::api::fetch_agent_handoff(&id, &q).await {
+                                                    Ok(md) => handoff_preview_text.set(Some(md)),
+                                                    Err(err) => store.notify(err),
+                                                }
+                                                handoff_fetching.set(false);
+                                            });
+                                        }
+                                    >
+                                        <Icon name="doc" size=14/>
+                                        {move || strings(lang.get()).tasks_preview_handoff_btn}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="btn primary sm"
+                                        disabled=move || handoff_fetching.get()
+                                        data-testid="handoff-copy-md-btn"
+                                        on:click=move |_| {
+                                            let id = plan_id.get_untracked();
+                                            let is_paid = paid.get_untracked().has_handoff();
+                                            let q = build_handoff_query(
+                                                skill_context7.get_untracked(),
+                                                skill_security.get_untracked(),
+                                                skill_playwright.get_untracked(),
+                                                skill_impeccable.get_untracked(),
+                                                skill_quality.get_untracked(),
+                                                paid.get_untracked().handoff_token.as_deref(),
+                                            );
+                                            handoff_fetching.set(true);
+                                            leptos::task::spawn_local(async move {
+                                                match crate::api::fetch_agent_handoff(&id, &q).await {
+                                                    Ok(md) => {
+                                                        copy_to_clipboard(&md);
+                                                        handoff_preview_text.set(Some(md));
+                                                        store.notify(if is_paid {
+                                                            strings(lang.get_untracked()).common_copied
+                                                        } else {
+                                                            strings(lang.get_untracked()).tasks_preview_copied
+                                                        });
+                                                    }
+                                                    Err(err) => store.notify(err),
+                                                }
+                                                handoff_fetching.set(false);
+                                            });
+                                        }
+                                    >
+                                        <Icon name="copy" size=14/>
+                                        {move || if paid.get().has_handoff() {
+                                            strings(lang.get()).tasks_copy_handoff_md
+                                        } else {
+                                            strings(lang.get()).tasks_copy_preview_md
+                                        }}
+                                    </button>
+                                </div>
+                            </div>
+                            {move || handoff_preview_text.get().map(|md| view! {
+                                <pre class="handoff-preview-box" data-testid="handoff-preview-box">{md}</pre>
+                            })}
+                        </section>
+                    </div>
+                })}
                 {move || {
                     let all = tasks.get();
                     let total = all.len();
@@ -870,13 +1055,59 @@ pub fn TasksWorkspace() -> impl IntoView {
     }
 }
 
-fn build_connected_cli(plan_id: &str, token: Option<&str>) -> String {
-    let origin = current_origin();
-    match token {
-        Some(token) => format!(
-            "curl -fsSL \"{origin}/api/plan/{plan_id}/agent-handoff?context7=1&token={token}\""
-        ),
-        // Unpaid: fetching this prints the limited preview and the buy hint.
-        None => format!("curl -fsSL {origin}/api/plan/{plan_id}/agent-handoff?context7=1"),
+fn event_checked(ev: &web_sys::Event) -> bool {
+    use wasm_bindgen::JsCast;
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .map(|el| el.checked())
+        .unwrap_or(false)
+}
+
+fn is_web_stack(plan: &Plan) -> bool {
+    let frontend = plan.tech_stack.frontend.trim().to_ascii_lowercase();
+    if !frontend.is_empty() {
+        return !matches!(
+            frontend.as_str(),
+            "none" | "tiada" | "cli" | "api" | "api-only" | "backend-only" | "library" | "crate" | "daemon"
+        );
     }
+    let combined = format!("{} {}", plan.idea, plan.tech_stack.backend).to_ascii_lowercase();
+    let has_web_hint = ["web", "ui", "frontend", "dashboard", "saas", "portal", "html", "react", "next", "vue", "svelte", "leptos", "laman"]
+        .iter()
+        .any(|kw| combined.contains(kw));
+    if has_web_hint {
+        return true;
+    }
+    let has_cli_hint = ["cli", "command-line", "daemon", "crate", "library"]
+        .iter()
+        .any(|kw| combined.contains(kw));
+    !has_cli_hint
+}
+
+fn build_handoff_query(
+    context7: bool,
+    security: bool,
+    playwright: bool,
+    impeccable: bool,
+    quality: bool,
+    token: Option<&str>,
+) -> String {
+    let b = |v: bool| if v { "1" } else { "0" };
+    let mut query = format!(
+        "context7={}&security={}&playwright={}&impeccable={}&quality={}",
+        b(context7),
+        b(security),
+        b(playwright),
+        b(impeccable),
+        b(quality),
+    );
+    if let Some(tok) = token.filter(|t| !t.is_empty()) {
+        query.push_str(&format!("&token={tok}"));
+    }
+    query
+}
+
+fn build_connected_cli(plan_id: &str, query: &str) -> String {
+    let origin = current_origin();
+    format!("curl -fsSL \"{origin}/api/plan/{plan_id}/agent-handoff?{query}\"")
 }

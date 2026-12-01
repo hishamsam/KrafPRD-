@@ -116,6 +116,13 @@ pub struct AuthUser {
     pub created_at: String,
 }
 
+impl AuthUser {
+    pub fn is_premium(&self) -> bool {
+        self.tier_override == "free_premium"
+            || matches!(self.subscription_status.as_str(), "active" | "trialing")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthMeResponse {
