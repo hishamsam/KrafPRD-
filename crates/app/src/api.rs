@@ -631,35 +631,63 @@ async fn read_prd_stream(
     mut on_delta: impl FnMut(&str),
 ) -> Result<String, String> {
     const ERROR_MARKER: &str = "\n\n__KRAFPRD_ERROR__:";
+    const KEEPALIVE_MARKER: &str = "<!-- krafprd:keepalive -->\n";
+    let hold_back = ERROR_MARKER.len().max(KEEPALIVE_MARKER.len());
     let mut handle = fetch_stream(url, body).await?;
 
     let mut out = String::new();
     let mut pending = String::new();
 
-    while let Some(chunk) = handle.next_chunk().await.map_err(|e| e.to_string())? {
-        pending.push_str(&chunk);
-        if let Some(index) = pending.find(ERROR_MARKER) {
-            let safe = pending[..index].to_string();
-            if !safe.is_empty() {
-                out.push_str(&safe);
-                on_delta(&safe);
+    loop {
+        match handle.next_chunk().await {
+            Ok(Some(chunk)) => {
+                pending.push_str(&chunk);
+                if pending.contains(KEEPALIVE_MARKER) {
+                    pending = pending.replace(KEEPALIVE_MARKER, "");
+                    // Signal activity to reset client watchdog without mutating PRD text.
+                    on_delta("");
+                }
+                if let Some(index) = pending.find(ERROR_MARKER) {
+                    let safe = pending[..index].to_string();
+                    if !safe.is_empty() {
+                        out.push_str(&safe);
+                        on_delta(&safe);
+                    }
+                    let mut err_tail = pending[index + ERROR_MARKER.len()..].to_string();
+                    while let Ok(Some(rest)) = handle.next_chunk().await {
+                        err_tail.push_str(&rest);
+                    }
+                    let message = err_tail.replace(KEEPALIVE_MARKER, "").trim().to_string();
+                    return Err(if message.is_empty() {
+                        interrupted_msg.into()
+                    } else {
+                        message
+                    });
+                }
+                if pending.len() > hold_back {
+                    let split = floor_char_boundary(&pending, pending.len() - hold_back);
+                    if split > 0 {
+                        let safe = pending[..split].to_string();
+                        pending = pending[split..].to_string();
+                        out.push_str(&safe);
+                        on_delta(&safe);
+                    }
+                }
             }
-            let message = pending[index + ERROR_MARKER.len()..].trim().to_string();
-            return Err(if message.is_empty() {
-                interrupted_msg.into()
-            } else {
-                message
-            });
-        }
-        if pending.len() > ERROR_MARKER.len() {
-            let split = floor_char_boundary(&pending, pending.len() - ERROR_MARKER.len());
-            if split > 0 {
-                let safe = pending[..split].to_string();
-                pending = pending[split..].to_string();
-                out.push_str(&safe);
-                on_delta(&safe);
+            Ok(None) => break,
+            Err(err) => {
+                let cleaned = pending.replace(KEEPALIVE_MARKER, "");
+                if !cleaned.is_empty() {
+                    out.push_str(&cleaned);
+                    on_delta(&cleaned);
+                }
+                return Err(err.to_string());
             }
         }
+    }
+
+    if pending.contains(KEEPALIVE_MARKER) {
+        pending = pending.replace(KEEPALIVE_MARKER, "");
     }
 
     if let Some(index) = pending.find(ERROR_MARKER) {

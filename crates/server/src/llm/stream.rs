@@ -75,12 +75,21 @@ pub fn looks_truncated_markdown(text: &str) -> bool {
     if trimmed.ends_with([',', ':', '(', '[', '\\', '/'])
         || trimmed.ends_with("-->")
         || (trimmed.ends_with('-') && !trimmed.ends_with("---"))
+        || trimmed.chars().last().is_some_and(|c| c.is_alphanumeric())
     {
         return true;
     }
 
-    // A 13-section PRD that didn't reach the final Section 13 is incomplete.
-    let is_prd = trimmed.contains("\n## 1.") || trimmed.starts_with("## 1.");
+    // A 13-section PRD (or Phase 2 continuation starting at ## 7.–12.) that didn't reach Section 13 is incomplete.
+    let lower = trimmed.to_ascii_lowercase();
+    let is_prd = (1..=12).any(|n| {
+        let dot = format!("## {n}.");
+        let colon = format!("## {n}:");
+        lower.starts_with(&dot)
+            || lower.contains(&format!("\n{dot}"))
+            || lower.starts_with(&colon)
+            || lower.contains(&format!("\n{colon}"))
+    });
     if is_prd && !has_prd_final_section(trimmed) {
         return true;
     }
@@ -125,7 +134,7 @@ fn strip_exact_boundary_overlap(existing: &str, addition: &str, min_overlap: usi
     let tail_start = existing
         .char_indices()
         .rev()
-        .nth(199)
+        .nth(1199)
         .map(|(idx, _)| idx)
         .unwrap_or(0);
     let tail = &existing[tail_start..];
@@ -473,6 +482,13 @@ async fn continue_from_prefix(
         let (next, used_max) = match step_result {
             Ok(pair) => pair,
             Err(err) => {
+                if !flushed_prefix && !prefix_buf.is_empty() {
+                    let addition = strip_boundary_overlap(&full_snapshot, &prefix_buf);
+                    if !addition.is_empty() {
+                        live_emitted.push_str(&addition);
+                        sink(&addition);
+                    }
+                }
                 if appended_any || !live_emitted.trim().is_empty() {
                     if !live_emitted.is_empty() {
                         full.push_str(&live_emitted);
@@ -498,11 +514,11 @@ async fn continue_from_prefix(
             }
         }
 
-        if live_emitted.trim().is_empty() && next.text.trim().is_empty() {
+        if live_emitted.trim().is_empty() {
             if !stalled_once {
                 stalled_once = true;
                 if next.had_reasoning && effective_max < 16384 {
-                    effective_max = 16384;
+                    effective_max = clamp_max_tokens(&cfg.model, 16384);
                 }
                 continue;
             }

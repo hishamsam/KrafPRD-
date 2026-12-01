@@ -144,7 +144,7 @@ pub(super) async fn anthropic_stream(
     let mut saw_reasoning = false;
     let mut stream_error: Option<AppError> = None;
 
-    read_stream_lines(response, |line| {
+    let stream_res = read_stream_lines(response, |line| {
         let trimmed = line.trim();
         let Some(payload) = trimmed.strip_prefix("data:") else {
             return Ok(());
@@ -193,17 +193,40 @@ pub(super) async fn anthropic_stream(
         }
         Ok(())
     })
-    .await?;
+    .await;
+
+    if let Err(err) = stream_res {
+        if !full.trim().is_empty() {
+            tracing::warn!(error = %err, chars = full.len(), "Anthropic stream interrupted mid-response; preserving partial text");
+            return Ok(StreamOutcome {
+                text: full,
+                finish_reason: None,
+                completed: false,
+                had_reasoning: saw_reasoning,
+            });
+        }
+        return Err(err);
+    }
 
     if let Some(error) = stream_error {
+        if !full.trim().is_empty() {
+            tracing::warn!(error = %error.message, chars = full.len(), "Anthropic stream emitted mid-response error; preserving partial text");
+            return Ok(StreamOutcome {
+                text: full,
+                finish_reason: None,
+                completed: false,
+                had_reasoning: saw_reasoning,
+            });
+        }
         return Err(error);
     }
 
-    let completed = (saw_stop && stop_reason.as_deref() != Some("max_tokens"))
-        || stop_reason
-            .as_deref()
-            .map(|r| r != "max_tokens")
-            .unwrap_or(false);
+    let completed = !full.trim().is_empty()
+        && ((saw_stop && stop_reason.as_deref() != Some("max_tokens"))
+            || stop_reason
+                .as_deref()
+                .map(|r| matches!(r, "end_turn" | "stop_sequence"))
+                .unwrap_or(false));
     let finish_reason = if stop_reason.as_deref() == Some("max_tokens") {
         Some("length".to_string())
     } else {

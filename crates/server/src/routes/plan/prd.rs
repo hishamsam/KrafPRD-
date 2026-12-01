@@ -250,6 +250,28 @@ fn strip_leading_markdown_fence(chunk: &str) -> &str {
 
 /* ------------------------------ PRD generate ----------------------------- */
 
+const KEEPALIVE_MARKER: &str = "<!-- krafprd:keepalive -->\n";
+
+fn stream_with_keepalive(mut rx: mpsc::UnboundedReceiver<String>) -> Body {
+    let stream = async_stream::stream! {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                chunk = rx.recv() => match chunk {
+                    Some(text) => yield Ok::<Bytes, Infallible>(Bytes::from(text)),
+                    None => break,
+                },
+                _ = interval.tick() => {
+                    yield Ok::<Bytes, Infallible>(Bytes::from_static(KEEPALIVE_MARKER.as_bytes()));
+                }
+            }
+        }
+    };
+    Body::from_stream(stream)
+}
+
 pub(super) async fn generate_prd(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
@@ -293,19 +315,35 @@ pub(super) async fn generate_prd(
     sync_plan_model_meta(&state, &plan.id, &byom, true).await?;
 
     let attachments = db::list_attachments(&state.pool, &plan.id).await?;
-    let rag_pack =
-        rag::retrieve_for_stage(&state.pool, &plan, &attachments, RagStage::Prd, None).await?;
-    let base_messages = prompts::prd_prompt(&plan, &attachments, &rag_pack);
-    let phase1_messages = prompts::prd_prompt_phase1(&plan, &attachments, &rag_pack);
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
 
     let task_state = state.clone();
     let task_plan = plan.clone();
     let task_attachments = attachments.clone();
     let task_cfg = cfg.clone();
     tokio::spawn(async move {
+        let rag_pack = match rag::retrieve_for_stage(
+            &task_state.pool,
+            &task_plan,
+            &task_attachments,
+            RagStage::Prd,
+            None,
+        )
+        .await
+        {
+            Ok(pack) => pack,
+            Err(err) => {
+                let _ = tx.send(format!("\n\n__KRAFPRD_ERROR__:{}", err.message));
+                return;
+            }
+        };
+        let base_messages = prompts::prd_prompt(&task_plan, &task_attachments, &rag_pack);
+        let phase1_messages = prompts::prd_prompt_phase1(&task_plan, &task_attachments, &rag_pack);
+
+        let mut p1_streamed = String::new();
         let delta_tx = tx.clone();
-        let mut p1_sink = move |delta: &str| {
+        let mut p1_sink = |delta: &str| {
+            p1_streamed.push_str(delta);
             let _ = delta_tx.send(delta.to_string());
         };
 
@@ -337,7 +375,7 @@ pub(super) async fn generate_prd(
                     let mut prefix_buf = String::new();
                     let mut flushed_prefix = false;
                     let p2_tx = tx.clone();
-                    let mut p2_sink = move |delta: &str| {
+                    let mut p2_sink = |delta: &str| {
                         if flushed_prefix {
                             let _ = p2_tx.send(delta.to_string());
                         } else {
@@ -354,6 +392,12 @@ pub(super) async fn generate_prd(
                     let p2_res =
                         llm::stream(&phase2_messages, &task_cfg, 0.4, 8192, true, &mut p2_sink).await;
                     drop(p2_sink);
+                    if !flushed_prefix && !prefix_buf.is_empty() {
+                        let clean = strip_leading_markdown_fence(&prefix_buf);
+                        if !clean.is_empty() {
+                            let _ = tx.send(clean.to_string());
+                        }
+                    }
                     match p2_res {
                         Ok(p2_raw) => {
                             let p2_clean = strip_leading_markdown_fence(&p2_raw);
@@ -367,7 +411,13 @@ pub(super) async fn generate_prd(
                     }
                 }
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                let partial = sanitize_prd_markdown(&p1_streamed);
+                if partial.trim().len() >= 120 {
+                    let _ = db::save_document(&task_state.pool, &task_plan.id, &partial).await;
+                }
+                Err(err)
+            }
         };
 
         match result {
@@ -455,19 +505,13 @@ pub(super) async fn generate_prd(
         }
     });
 
-    let stream = async_stream::stream! {
-        while let Some(chunk) = rx.recv().await {
-            yield Ok::<Bytes, Infallible>(Bytes::from(chunk));
-        }
-    };
-
     Ok((
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache, no-transform"),
             (header::HeaderName::from_static("x-accel-buffering"), "no"),
         ],
-        Body::from_stream(stream),
+        stream_with_keepalive(rx),
     )
         .into_response())
 }
@@ -511,18 +555,33 @@ pub(super) async fn continue_prd(
     sync_plan_model_meta(&state, &plan.id, &byom, true).await?;
 
     let attachments = db::list_attachments(&state.pool, &plan.id).await?;
-    let rag_pack =
-        rag::retrieve_for_stage(&state.pool, &plan, &attachments, RagStage::Prd, None).await?;
-    let messages = prompts::prd_prompt(&plan, &attachments, &rag_pack);
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
 
     let task_state = state.clone();
     let task_plan = plan.clone();
     let task_attachments = attachments.clone();
     let task_cfg = cfg.clone();
     tokio::spawn(async move {
+        let rag_pack = match rag::retrieve_for_stage(
+            &task_state.pool,
+            &task_plan,
+            &task_attachments,
+            RagStage::Prd,
+            None,
+        )
+        .await
+        {
+            Ok(pack) => pack,
+            Err(err) => {
+                let _ = tx.send(format!("\n\n__KRAFPRD_ERROR__:{}", err.message));
+                return;
+            }
+        };
+        let messages = prompts::prd_prompt(&task_plan, &task_attachments, &rag_pack);
+        let mut streamed_addition = String::new();
         let delta_tx = tx.clone();
-        let mut sink = move |delta: &str| {
+        let mut sink = |delta: &str| {
+            streamed_addition.push_str(delta);
             let _ = delta_tx.send(delta.to_string());
         };
 
@@ -533,7 +592,8 @@ pub(super) async fn continue_prd(
         match result {
             Ok(text) => {
                 let full = sanitize_prd_markdown(&text);
-                if full.trim().len() <= existing.trim().len() + 8 {
+                let base_clean = sanitize_prd_markdown(&existing);
+                if full.trim().len() <= base_clean.trim().len() + 8 {
                     let _ = db::update_plan(
                         &task_state.pool,
                         &task_plan.id,
@@ -572,6 +632,12 @@ pub(super) async fn continue_prd(
                 .await;
             }
             Err(err) => {
+                if streamed_addition.trim().len() >= 40 {
+                    let combined = sanitize_prd_markdown(&format!("{existing}{streamed_addition}"));
+                    if !combined.trim().is_empty() {
+                        let _ = db::save_document(&task_state.pool, &task_plan.id, &combined).await;
+                    }
+                }
                 let _ = db::update_plan(
                     &task_state.pool,
                     &task_plan.id,
@@ -586,19 +652,13 @@ pub(super) async fn continue_prd(
         }
     });
 
-    let stream = async_stream::stream! {
-        while let Some(chunk) = rx.recv().await {
-            yield Ok::<Bytes, Infallible>(Bytes::from(chunk));
-        }
-    };
-
     Ok((
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache, no-transform"),
             (header::HeaderName::from_static("x-accel-buffering"), "no"),
         ],
-        Body::from_stream(stream),
+        stream_with_keepalive(rx),
     )
         .into_response())
 }

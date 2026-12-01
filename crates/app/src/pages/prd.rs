@@ -13,6 +13,59 @@ use crate::task_helpers::{
 use crate::types::*;
 use crate::utils::*;
 
+fn looks_truncated_prd(raw: &str) -> bool {
+    let text = raw.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let fence_lines = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("```"))
+        .count();
+    if fence_lines % 2 == 1 {
+        return true;
+    }
+    let last_line = text
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    if last_line.starts_with('|') && !last_line.ends_with('|') {
+        return true;
+    }
+    if last_line.matches("**").count() % 2 == 1
+        || last_line.bytes().filter(|&b| b == b'`').count() % 2 == 1
+        || last_line.starts_with('#')
+    {
+        return true;
+    }
+    if text.ends_with([',', ':', '(', '[', '\\', '/'])
+        || text.ends_with("-->")
+        || (text.ends_with('-') && !text.ends_with("---"))
+        || text.chars().last().is_some_and(|c| c.is_alphanumeric())
+    {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    let has_sec_13 = lower.contains("## 13.")
+        || lower.contains("## 13 ")
+        || lower.contains("## 13:")
+        || lower.contains("## bab 13")
+        || lower.contains("## section 13")
+        || (lower.contains("## 12.")
+            && (lower.contains("## glosarium") || lower.contains("## glossary")));
+    let is_prd = (1..=12).any(|n| {
+        let dot = format!("## {n}.");
+        let colon = format!("## {n}:");
+        lower.starts_with(&dot)
+            || lower.contains(&format!("\n{dot}"))
+            || lower.starts_with(&colon)
+            || lower.contains(&format!("\n{colon}"))
+    });
+    is_prd && !has_sec_13
+}
+
 #[component]
 pub fn PrdStep() -> impl IntoView {
     let store = use_store();
@@ -76,7 +129,11 @@ pub fn PrdStep() -> impl IntoView {
             return;
         }
         if !streaming.get_untracked() && !chat_busy.get_untracked() {
-            content.set(fresh.plan.generated_prd.clone().unwrap_or_default());
+            if let Some(prd) = fresh.plan.generated_prd.clone().filter(|s| !s.trim().is_empty()) {
+                content.set(prd);
+            } else if content.get_untracked().trim().is_empty() {
+                content.set(String::new());
+            }
             versions.set(fresh.plan.versions.clone().unwrap_or_default());
             selected_version.set(0);
         }
@@ -147,15 +204,19 @@ pub fn PrdStep() -> impl IntoView {
                     ));
                 }
             });
-            if let Some(window) = web_sys::window() {
-                let _ = window.set_interval_with_callback_and_timeout_and_arguments_0(
-                    watchdog_tick.as_ref().unchecked_ref(),
-                    5_000,
-                );
-            }
+            let interval_id = web_sys::window().and_then(|window| {
+                window
+                    .set_interval_with_callback_and_timeout_and_arguments_0(
+                        watchdog_tick.as_ref().unchecked_ref(),
+                        5_000,
+                    )
+                    .ok()
+            });
             let ctx = ctx.clone();
             let notify_delta = move |buffer: &mut String, delta: &str| {
-                buffer.push_str(delta);
+                if !delta.is_empty() {
+                    buffer.push_str(delta);
+                }
                 reset_watchdog();
             };
             leptos::task::spawn_local(async move {
@@ -163,6 +224,9 @@ pub fn PrdStep() -> impl IntoView {
                 let mut last_flush = 0.0_f64;
                 let result = crate::api::generate_prd(&plan_id, &byom, |delta| {
                     notify_delta(&mut buffer, delta);
+                    if delta.is_empty() {
+                        return;
+                    }
                     let now = js_sys::Date::now();
                     if now - last_flush >= 150.0 {
                         last_flush = now;
@@ -177,20 +241,45 @@ pub fn PrdStep() -> impl IntoView {
                         content.set(full);
                     }
                     Err(message) => {
-                        if !buffer.is_empty() {
-                            content.set(buffer);
+                        if !buffer.trim().is_empty() {
+                            content.set(buffer.clone());
                         }
                         if crate::api::is_quota_exceeded_error(&message) {
                             quota_locked.set(true);
                             error.set(Some(
                                 crate::api::strip_quota_prefix(&message).to_string(),
                             ));
+                        } else if buffer.trim().len() >= 120 && looks_truncated_prd(&buffer) {
+                            // Auto-recover once when a long stream drops mid-PRD.
+                            let existing_partial = buffer.clone();
+                            match crate::api::continue_prd(&plan_id, &existing_partial, &byom, |delta| {
+                                if !delta.is_empty() {
+                                    buffer.push_str(delta);
+                                    let now = js_sys::Date::now();
+                                    if now - last_flush >= 150.0 {
+                                        last_flush = now;
+                                        progress.set(prd_progress(&buffer));
+                                        content.set(buffer.clone());
+                                    }
+                                }
+                            })
+                            .await
+                            {
+                                Ok(full) => content.set(full),
+                                Err(cont_err) => {
+                                    content.set(buffer);
+                                    error.set(Some(cont_err));
+                                }
+                            }
                         } else {
                             error.set(Some(message));
                         }
                     }
                 }
-                watchdog_tick.forget();
+                if let (Some(id), Some(window)) = (interval_id, web_sys::window()) {
+                    window.clear_interval_with_handle(id);
+                }
+                drop(watchdog_tick);
                 ctx.reload();
                 set_streaming(streaming, false);
             });
@@ -219,6 +308,9 @@ pub fn PrdStep() -> impl IntoView {
                 let mut buffer = existing.clone();
                 let mut last_flush = 0.0_f64;
                 let result = crate::api::continue_prd(&plan_id, &existing, &byom, |delta| {
+                    if delta.is_empty() {
+                        return;
+                    }
                     buffer.push_str(delta);
                     let now = js_sys::Date::now();
                     if now - last_flush >= 150.0 {
@@ -1005,38 +1097,6 @@ pub fn PrdStep() -> impl IntoView {
                 {move || error.get().map(|message| view! { <ErrorAlert message=message/> })}
 
                 {move || {
-                    fn looks_truncated_prd(raw: &str) -> bool {
-                        let text = raw.trim();
-                        if text.is_empty() {
-                            return false;
-                        }
-                        let fence_lines = text
-                            .lines()
-                            .filter(|line| line.trim_start().starts_with("```"))
-                            .count();
-                        if fence_lines % 2 == 1 {
-                            return true;
-                        }
-                        let last_line = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-                        if last_line.starts_with('|') && !last_line.ends_with('|') {
-                            return true;
-                        }
-                        if last_line.matches("**").count() % 2 == 1
-                            || last_line.bytes().filter(|&b| b == b'`').count() % 2 == 1
-                            || last_line.starts_with('#')
-                        {
-                            return true;
-                        }
-                        let lower = text.to_ascii_lowercase();
-                        let has_sec_13 = lower.contains("## 13.")
-                            || lower.contains("## 13 ")
-                            || lower.contains("## 13:")
-                            || lower.contains("## bab 13")
-                            || lower.contains("## section 13")
-                            || (lower.contains("## 12.")
-                                && (lower.contains("## glosarium") || lower.contains("## glossary")));
-                        (text.contains("\n## 1.") || text.starts_with("## 1.")) && !has_sec_13
-                    }
                     let show = !streaming.get()
                         && !chat_busy.get()
                         && !editing.get()

@@ -228,7 +228,7 @@ pub(super) async fn gemini_stream(
     let mut raw_lines: Vec<String> = Vec::new();
     let mut stream_error: Option<AppError> = None;
 
-    read_stream_lines(response, |line| {
+    let stream_res = read_stream_lines(response, |line| {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return Ok(());
@@ -266,9 +266,31 @@ pub(super) async fn gemini_stream(
         }
         Ok(())
     })
-    .await?;
+    .await;
+
+    if let Err(err) = stream_res {
+        if !full.trim().is_empty() {
+            tracing::warn!(error = %err, chars = full.len(), "Gemini stream interrupted mid-response; preserving partial text");
+            return Ok(StreamOutcome {
+                text: full,
+                finish_reason: None,
+                completed: false,
+                had_reasoning: saw_reasoning,
+            });
+        }
+        return Err(err);
+    }
 
     if let Some(error) = stream_error {
+        if !full.trim().is_empty() {
+            tracing::warn!(error = %error.message, chars = full.len(), "Gemini stream emitted mid-response error; preserving partial text");
+            return Ok(StreamOutcome {
+                text: full,
+                finish_reason: None,
+                completed: false,
+                had_reasoning: saw_reasoning,
+            });
+        }
         return Err(error);
     }
 

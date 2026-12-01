@@ -652,4 +652,19 @@ mod tests {
             .contains("SAFETY"));
         assert!(gemini::check_gemini_safety_block("", Some("SAFETY")).is_err());
     }
+
+    #[test]
+    fn phase2_missing_section13_midword_cutoff_and_long_overlap_detected() {
+        assert!(looks_truncated_markdown("## 7. Aliran Pengguna\n\nSelesai."));
+        assert!(looks_truncated_markdown("## 13. Glosarium\n\n- **Plan**: endpoin"));
+        assert!(!looks_truncated_markdown("## 13. Glosarium\n\n- **Plan**: rekod utama."));
+
+        let repeated = "A".repeat(320);
+        let existing = format!("Awalan.\n{repeated}");
+        let addition = format!("{repeated}\nSambungan baharu.");
+        assert_eq!(
+            stream::strip_boundary_overlap(&existing, &addition),
+            "\nSambungan baharu."
+        );
+    }
 }

@@ -347,7 +347,7 @@ pub(super) async fn openai_stream(
     let mut raw_lines: Vec<String> = Vec::new();
     let mut stream_error: Option<AppError> = None;
 
-    read_stream_lines(response, |line| {
+    let stream_res = read_stream_lines(response, |line| {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return Ok(());
@@ -415,9 +415,31 @@ pub(super) async fn openai_stream(
         }
         Ok(())
     })
-    .await?;
+    .await;
+
+    if let Err(err) = stream_res {
+        if !full.trim().is_empty() {
+            tracing::warn!(error = %err, chars = full.len(), "OpenAI stream interrupted mid-response; preserving partial text");
+            return Ok(StreamOutcome {
+                text: full,
+                finish_reason: None,
+                completed: false,
+                had_reasoning: saw_reasoning,
+            });
+        }
+        return Err(err);
+    }
 
     if let Some(error) = stream_error {
+        if !full.trim().is_empty() {
+            tracing::warn!(error = %error.message, chars = full.len(), "OpenAI stream emitted mid-response error; preserving partial text");
+            return Ok(StreamOutcome {
+                text: full,
+                finish_reason: None,
+                completed: false,
+                had_reasoning: saw_reasoning,
+            });
+        }
         return Err(error);
     }
 
@@ -456,7 +478,12 @@ pub(super) async fn openai_stream(
     }
 
     let completed = match finish_reason.as_deref() {
-        Some(r) => !is_length_stop(Some(r)),
+        Some(r) => {
+            let lower = r.trim().to_ascii_lowercase();
+            !is_length_stop(Some(r))
+                && !matches!(lower.as_str(), "content_filter" | "error" | "abort" | "cancelled")
+                && !full.trim().is_empty()
+        }
         None => saw_done && !full.trim().is_empty(),
     };
     let normalized_finish = if is_length_stop(finish_reason.as_deref()) {
