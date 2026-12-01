@@ -129,10 +129,12 @@ pub fn TopBar(
                         class="auth-pill"
                         on:click=move |_| store.auth_open.set(true)
                     >
-                        {move || match store.user.get() {
-                            Some(u) => u.email,
-                            None => strings(lang.get()).auth_sign_in.to_string(),
-                        }}
+                        <span class="auth-pill-label">
+                            {move || match store.user.get() {
+                                Some(u) => u.email,
+                                None => strings(lang.get()).auth_sign_in.to_string(),
+                            }}
+                        </span>
                     </button>
 
                     <span class="topbar-divider" aria-hidden="true"></span>
@@ -621,7 +623,7 @@ pub fn AuthModal() -> impl IntoView {
                         </button>
                     </div>
 
-                    <form on:submit=submit>
+                    <form class="auth-form" on:submit=submit>
                         <label class="field">
                             <span>{move || strings(lang.get()).auth_email}</span>
                             <input

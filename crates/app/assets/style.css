@@ -251,7 +251,8 @@ code, pre, .mono-input { font-family: var(--mono); }
   align-items: center;
   gap: 4px;
   flex: 1 1 auto;
-  justify-content: center;
+  min-width: 0;
+  justify-content: safe center;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -261,16 +262,17 @@ code, pre, .mono-input { font-family: var(--mono); }
 .step-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-height: 34px;
-  padding: 5px 11px;
+  padding: 5px 9px;
   border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   white-space: nowrap;
-  font-size: 0.83rem;
+  font-size: 0.81rem;
   font-weight: 600;
+  flex-shrink: 0;
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
@@ -303,7 +305,7 @@ code, pre, .mono-input { font-family: var(--mono); }
 .step-pill.active .step-dot { background: var(--cta); color: var(--cta-on); }
 .step-pill.done .step-dot { background: var(--ok-soft); color: var(--ok); }
 
-.topbar-actions { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; margin-left: auto; }
+.topbar-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
 
 .topbar-divider {
   width: 1px;
@@ -346,7 +348,7 @@ code, pre, .mono-input { font-family: var(--mono); }
   color: var(--text-muted);
   font-size: 0.82rem;
   font-weight: 600;
-  max-width: 230px;
+  max-width: 175px;
   transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 
@@ -374,20 +376,39 @@ code, pre, .mono-input { font-family: var(--mono); }
   color: var(--text);
   font-size: 0.82rem;
   font-weight: 600;
-  max-width: 190px;
+  max-width: 165px;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.auth-pill-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
-  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+  min-width: 0;
 }
 
 .auth-pill:hover { border-color: var(--accent); background: var(--bg-sunken); }
 
 .auth-tabs {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 14px;
+}
+
+.auth-tabs .btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.auth-form {
+  display: grid;
+  gap: 14px;
 }
 
 .auth-account-box {
@@ -3032,15 +3053,18 @@ textarea.inline-input {
   .outline-rail { display: none; }
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1240px) {
   .topbar-inner { flex-wrap: wrap; row-gap: 8px; }
   .step-rail {
     order: 3;
     flex: 1 0 100%;
-    justify-content: flex-start;
+    justify-content: safe center;
     padding-top: 8px;
     border-top: 1px solid var(--line);
   }
+}
+
+@media (max-width: 960px) {
   .starter-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
