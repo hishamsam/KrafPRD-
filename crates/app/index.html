@@ -66,6 +66,9 @@
           zoomOut: en ? "Zoom out" : "Kecilkan",
           fsOpen: en ? "Fullscreen" : "Skrin Penuh",
           fsClose: en ? "Exit (Esc)" : "Tutup (Esc)",
+          diagramError: en
+            ? "Diagram unavailable — incomplete or invalid syntax."
+            : "Rajah tidak dapat dipaparkan — sintaks tidak lengkap.",
         };
       }
       function svgDimensions(svg) {
@@ -227,7 +230,32 @@
         applyFrameLayout(frame);
         return frame;
       }
-      window.__krafprdRenderMermaid = async () => {
+      // Rendering a large diagram blocks the main thread, so it is never done
+      // while the PRD is streaming (`data-kraf-streaming`) and only one pass
+      // runs at a time. Requests arriving during a pass are coalesced into one
+      // extra pass instead of being dropped.
+      function applyMermaidSvg(node, svg, themeName) {
+        node.innerHTML = svg;
+        node.dataset.processed = "true";
+        node.dataset.renderedTheme = themeName;
+        node.dataset.mermaidRetry = "0";
+        node.classList.remove("mermaid-error");
+        ensureMermaidFrame(node);
+      }
+
+      function markMermaidError(node, source, themeName, permanent) {
+        // Show a compact note instead of dumping raw (possibly huge) source
+        // into the document. The full text stays available on hover.
+        node.textContent = labelsForLang().diagramError;
+        node.title = source.slice(0, 400);
+        node.classList.add("mermaid-error");
+        node.dataset.renderedTheme = themeName;
+        // A syntax error never fixes itself; a transient render failure gets a
+        // few retries on the next explicit pass.
+        node.dataset.processed = permanent ? "true" : "";
+      }
+
+      async function renderMermaidPass() {
         const themeName =
           document.documentElement.getAttribute("data-theme") === "dark"
             ? "dark"
@@ -243,14 +271,26 @@
           }
           const source = (node.dataset.source ?? node.textContent ?? "").trim();
           if (!source) continue;
+          // The markdown renderer only emits a `pre.mermaid` for a *closed*
+          // fence, and streaming is gated above, so any source here is complete.
+          // Do not filter by syntax markers: erDiagram uses `||--o{`,
+          // sequenceDiagram uses `->>`, and classDiagram uses `-->`-free edges.
           node.dataset.source = source;
           const cacheKey = `${themeName}::${source}`;
           if (mermaidSvgCache.has(cacheKey)) {
-            node.innerHTML = mermaidSvgCache.get(cacheKey);
-            node.dataset.processed = "true";
-            node.dataset.renderedTheme = themeName;
-            node.classList.remove("mermaid-error");
-            ensureMermaidFrame(node);
+            applyMermaidSvg(node, mermaidSvgCache.get(cacheKey), themeName);
+            continue;
+          }
+          // Validate before the expensive render. `suppressErrors` keeps a
+          // malformed diagram from throwing (Mermaid 11 parse API).
+          let valid = false;
+          try {
+            valid = !!(await mermaid.parse(source, { suppressErrors: true }));
+          } catch {
+            valid = false;
+          }
+          if (!valid) {
+            markMermaidError(node, source, themeName, true);
             continue;
           }
           const id = `sk-mermaid-${++renderSeq}`;
@@ -258,20 +298,38 @@
             const { svg } = await mermaid.render(id, source);
             if (mermaidSvgCache.size > 60) mermaidSvgCache.clear();
             mermaidSvgCache.set(cacheKey, svg);
-            node.innerHTML = svg;
-            node.dataset.processed = "true";
-            node.dataset.renderedTheme = themeName;
-            node.classList.remove("mermaid-error");
-            ensureMermaidFrame(node);
+            applyMermaidSvg(node, svg, themeName);
+            // Yield between diagrams: a PRD can carry 10+ of them, and
+            // rendering them back-to-back freezes the browser tab.
+            await new Promise((resolve) => requestAnimationFrame(resolve));
           } catch {
             // Clean up any temporary error container Mermaid appended to body.
             const stray = document.getElementById(`d${id}`);
             if (stray) stray.remove();
-            node.textContent = source;
-            node.classList.add("mermaid-error");
-            node.dataset.processed = "true";
-            node.dataset.renderedTheme = themeName;
+            const retries = Number(node.dataset.mermaidRetry || 0) + 1;
+            node.dataset.mermaidRetry = String(retries);
+            markMermaidError(node, source, themeName, retries >= 3);
           }
+        }
+      }
+
+      window.__krafprdRenderMermaid = async () => {
+        if (document.documentElement.dataset.krafStreaming === "1") {
+          window.__krafprdMermaidPending = true;
+          return;
+        }
+        if (window.__krafprdMermaidBusy) {
+          window.__krafprdMermaidPending = true;
+          return;
+        }
+        window.__krafprdMermaidBusy = true;
+        try {
+          do {
+            window.__krafprdMermaidPending = false;
+            await renderMermaidPass();
+          } while (window.__krafprdMermaidPending);
+        } finally {
+          window.__krafprdMermaidBusy = false;
         }
       };
       window.__krafprdScrollToBottom = (el) => {

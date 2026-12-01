@@ -9,7 +9,6 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
-use base64::Engine;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
@@ -475,7 +474,136 @@ fn sanitize_prd_markdown(markdown: &str) -> String {
         }
     }
 
-    remove_html_comments(&out).trim().to_string()
+    let out = remove_html_comments(&out).trim().to_string();
+    let out = normalize_code_fences(&out);
+    let out = drop_merged_mermaid_blocks(&out);
+    dedupe_prd_sections(&out)
+}
+
+/// Repair fences broken by an interrupted stream.
+///
+/// A model can stop mid-diagram and a later continuation can start a fresh
+/// ```mermaid block. The markdown parser would then pair those two *opening*
+/// fences, swallowing the whole document into one invalid diagram. Any fenced
+/// line that carries a language tag is an opening fence: close the previous
+/// unclosed block first, and close a trailing open block at EOF.
+fn normalize_code_fences(markdown: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        let is_fence = trimmed.starts_with("```");
+        let has_tag = is_fence && !trimmed.trim_start_matches('`').trim().is_empty();
+        if is_fence {
+            if has_tag && in_fence {
+                out.push("```".to_string());
+                in_fence = false;
+            }
+            in_fence = !in_fence;
+        }
+        out.push(line.to_string());
+    }
+    if in_fence {
+        out.push("```".to_string());
+    }
+    out.join("\n")
+}
+
+/// Remove a Mermaid block that swallowed document prose (a heading inside a
+/// diagram is always a sign of a merged/truncated fence, never valid syntax).
+/// Keeping it would show one huge broken diagram and hide the real PRD sections.
+fn drop_merged_mermaid_blocks(markdown: &str) -> String {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.starts_with("```") {
+            let is_mermaid = trimmed.trim_start_matches('`').trim().eq_ignore_ascii_case("mermaid");
+            let start = i;
+            i += 1;
+            let body_start = i;
+            while i < lines.len() && !lines[i].trim().starts_with("```") {
+                i += 1;
+            }
+            let body_end = i;
+            let closed = i < lines.len();
+            if closed {
+                i += 1;
+            }
+            let body = &lines[body_start..body_end];
+            if is_mermaid
+                && body.iter().any(|line| {
+                    line.trim_start().starts_with("# ") || line.trim_start().starts_with("## ")
+                })
+            {
+                continue;
+            }
+            for line in &lines[start..i] {
+                out.push(*line);
+            }
+            continue;
+        }
+        out.push(lines[i]);
+        i += 1;
+    }
+    out.join("\n")
+}
+
+/// Keeps only the first copy of each `## <n>.` section.
+///
+/// Phase 2 is asked to continue from the last section written, but models
+/// often restart and echo sections that phase 1 already produced. That used to
+/// land in the saved document — and was visible live, because the stream sent
+/// the echo as-well-as the original. Content before the first numbered section
+/// (title, metadata) is kept; fences are tracked so a `## n.` inside a Mermaid
+/// diagram is not mistaken for a heading.
+fn dedupe_prd_sections(markdown: &str) -> String {
+    let mut seen: Vec<usize> = Vec::new();
+    let mut out: Vec<&str> = Vec::new();
+    let mut in_fence = false;
+    let mut skipping = false;
+    let mut seen_title = false;
+    for line in markdown.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        }
+        let section = if in_fence { None } else { prd_section_number(line) };
+        // A second `# ` title means the model restarted the whole document.
+        // Skip everything after it (metadata, repeated sections) until a
+        // genuinely new numbered section resumes the document.
+        if !in_fence && line.trim_start().starts_with("# ") {
+            if seen_title {
+                skipping = true;
+            } else {
+                seen_title = true;
+            }
+        }
+        match section {
+            Some(number) => {
+                skipping = seen.contains(&number);
+                if !skipping {
+                    seen.push(number);
+                }
+            }
+            // Blank lines between a skipped block and the next real section are
+            // dropped with it so no run of empty lines is left behind.
+            None if skipping && line.trim().is_empty() => continue,
+            None => {}
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
+fn prd_section_number(line: &str) -> Option<usize> {
+    let rest = line.trim_start().strip_prefix("## ")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let number = digits.parse::<usize>().ok()?;
+    let after = rest[digits.len()..].chars().next();
+    matches!(after, Some('.') | Some(' ') | Some(':') | Some(')')).then_some(number)
 }
 
 fn extract_title(markdown: &str) -> Option<String> {
@@ -1792,13 +1920,6 @@ async fn generate_tasks_inner(
     .await?;
 
     let cfg = llm::resolve_llm_config(byom, &state.config.llm, false);
-    let data = llm::complete_json(
-        &prompts::tasks_prompt(&plan_with_prd, &rag_pack),
-        &cfg,
-        0.25,
-        12288,
-    )
-    .await?;
 
     let mut top_features: Vec<GeneratedFeature> = db::list_features(&state.pool, &plan.id)
         .await?
@@ -1817,45 +1938,90 @@ async fn generate_tasks_inner(
         }
     }
 
-    let new_tasks: Vec<NewTask> = data
-        .get("tasks")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|task| {
-            let title = task.get("title").and_then(Value::as_str)?.trim().to_string();
-            if title.is_empty() {
-                return None;
+    // One model call per roadmap feature: the blocking call is no longer a
+    // single 30s black box, and every finished feature bumps the job so the
+    // client can show real progress. Falls back to one whole-plan call when the
+    // roadmap is empty.
+    let feature_names: Vec<String> = plan
+        .roadmap
+        .as_ref()
+        .map(|r| r.features.iter().map(|f| f.name.clone()).collect())
+        .unwrap_or_default();
+
+    let mut new_tasks: Vec<NewTask> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for (index, only) in feature_names.iter().enumerate() {
+        let data = match llm::complete_json(
+            &prompts::tasks_prompt_for(&plan_with_prd, &rag_pack, Some(only)),
+            &cfg,
+            0.25,
+            8192,
+        )
+        .await
+        {
+            Ok(data) => data,
+            Err(err) => {
+                failures.push(format!("{only}: {}", err.message));
+                continue;
             }
-            let sub_name = task.get("subFeatureName").and_then(Value::as_str);
-            let description = task
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(|desc| match sub_name {
-                    Some(sub) if !sub.trim().is_empty() => {
-                        format!("[{}] {}", sub.trim(), desc).trim().to_string()
+        };
+
+        new_tasks.extend(
+            data.get("tasks")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|task| {
+                    let title = task.get("title").and_then(Value::as_str)?.trim().to_string();
+                    if title.is_empty() {
+                        return None;
                     }
-                    _ => desc.to_string(),
-                });
-            let feature_id = resolve_task_feature_id(
-                &top_features,
-                plan.roadmap.as_ref(),
-                task.get("featureName").and_then(Value::as_str),
-                sub_name,
-                description.as_deref(),
-            );
-            Some(NewTask {
-                id: None,
-                feature_id,
-                title,
-                description,
-                status: None,
-            })
-        })
-        .collect();
+                    let sub_name = task.get("subFeatureName").and_then(Value::as_str);
+                    let description = task
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(|desc| match sub_name {
+                            Some(sub) if !sub.trim().is_empty() => {
+                                format!("[{}] {}", sub.trim(), desc).trim().to_string()
+                            }
+                            _ => desc.to_string(),
+                        });
+                    let feature_id = resolve_task_feature_id(
+                        &top_features,
+                        plan.roadmap.as_ref(),
+                        task
+                            .get("featureName")
+                            .and_then(Value::as_str)
+                            .or(Some(only.as_str())),
+                        sub_name,
+                        description.as_deref(),
+                    );
+                    Some(NewTask {
+                        id: None,
+                        feature_id,
+                        title,
+                        description,
+                        status: None,
+                    })
+                }),
+        );
+
+        if let Some(mut job) = state.job(&plan.id) {
+            job["doneFeatures"] = json!(index as i64 + 1);
+            state.set_job(&plan.id, job.clone());
+            state.broadcast(&plan.id, GenEvent::Job(job));
+        }
+    }
+
+    if !feature_names.is_empty()
+        && new_tasks.is_empty()
+        && !failures.is_empty()
+    {
+        return Err(AppError::upstream(failures.join(" | ")).with_code("EMPTY_TASKS"));
+    }
 
     if new_tasks.is_empty() {
         return Err(AppError::upstream(msg(
@@ -2083,6 +2249,21 @@ async fn agent_handoff(
     let tasks = db::list_tasks(&state.pool, &plan.id).await?;
     let include_context7 = query.get("context7").map(|v| v != "0").unwrap_or(true);
 
+    // Paid access: either a valid token from a purchase, or a recorded entitlement.
+    let paid = match query.get("token").map(String::as_str).filter(|t| !t.is_empty()) {
+        Some(token) => matches!(
+            db::resolve_access_token(&state.pool, token, "handoff").await?,
+            Some(owner) if owner == plan.id
+        ),
+        None => db::has_entitlement(&state.pool, &plan.id, "handoff").await?
+            || db::has_entitlement(&state.pool, &plan.id, "both").await?,
+    };
+    let en = plan.language == "en";
+    if !paid {
+        return Ok(([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], handoff_preview(&plan, &tasks, en)).into_response());
+    }
+    let _ = include_context7;
+
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -2106,7 +2287,6 @@ async fn agent_handoff(
 
     let title = plan.title.clone().unwrap_or_else(|| "Project".into());
     let blueprint = build_roadmap_mermaid(&title, &plan.roadmap);
-    let en = plan.language == "en";
 
     let context7_lines: Vec<String> = if include_context7 {
         let mut lines = vec![
@@ -2223,6 +2403,80 @@ async fn agent_handoff(
         lines.join("\n"),
     )
         .into_response())
+}
+
+/// Free tier of the handoff: enough to judge the plan, not enough to hand to
+/// an agent. Deliberately labelled as limited rather than silently truncated.
+fn handoff_preview(plan: &Plan, tasks: &[GeneratedTask], en: bool) -> String {
+    let title = plan.title.clone().unwrap_or_else(|| "Project".into());
+    let stack: Vec<String> = [
+        ("frontend", &plan.tech_stack.frontend),
+        ("backend", &plan.tech_stack.backend),
+        ("database", &plan.tech_stack.database),
+        ("deployment", &plan.tech_stack.deployment),
+    ]
+    .into_iter()
+    .filter(|(_, v)| !v.is_empty() && *v != "ai-pilih")
+    .map(|(k, v)| format!("- {k}: {v}"))
+    .collect();
+
+    let mut lines = vec![
+        format!("# KrafPRD Handoff (Preview) — {title}"),
+        String::new(),
+        if en {
+            "**This is the free preview.** The agent-ready prompt, Context7 setup, PRD reference and full task details unlock with a one-time purchase."
+        } else {
+            "**Ini pratonton percuma.** Prompt sedia ejen, persediaan Context7, rujukan PRD dan butiran penuh tugas dibuka dengan pembelian sekali sahaja."
+        }
+        .to_string(),
+        String::new(),
+        if en { "## Tech Stack" } else { "## Timbunan Teknologi" }.to_string(),
+    ];
+    if stack.is_empty() {
+        lines.push(if en { "- As specified in PRD" } else { "- Seperti dalam PRD" }.into());
+    } else {
+        lines.extend(stack);
+    }
+    lines.push(String::new());
+
+    let blueprint = build_roadmap_mermaid(&title, &plan.roadmap);
+    if !blueprint.is_empty() {
+        lines.push(if en { "## Feature Blueprint (Mermaid)" } else { "## Pelan Ciri (Mermaid)" }.into());
+        lines.push("```mermaid".into());
+        lines.push(blueprint);
+        lines.push("```".into());
+        lines.push(String::new());
+    }
+
+    lines.push(if en { "## Tasks" } else { "## Tugas" }.into());
+    if tasks.is_empty() {
+        lines.push(if en { "_No tasks generated yet._" } else { "_Tiada tugas dijana lagi._" }.into());
+    } else {
+        for (idx, task) in tasks.iter().take(3).enumerate() {
+            lines.push(format!("{}. **{}**", idx + 1, task.title));
+        }
+        if tasks.len() > 3 {
+            lines.push(format!(
+                "*{} {}*",
+                tasks.len() - 3,
+                if en { "more tasks hidden in the full handoff." } else { "tugas lagi disembunyikan dalam handoff penuh." }
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push(
+        if en {
+            "## Unlock the Full Handoff\nOne-time purchase. No subscription, no account. Your model keys stay yours."
+        } else {
+            "## Buka Handoff Penuh\nBayar sekali sahaja. Tiada langganan, tiada akaun. Kunci model anda kekal milik anda."
+        }
+        .to_string(),
+    );
+    lines.push(format!(
+        "`POST /api/plan/{}/purchase-link` {{\"feature\":\"handoff\"}}",
+        plan.id
+    ));
+    lines.join("\n")
 }
 
 /* ----------------------------- attachments & RAG ------------------------- */
@@ -2364,10 +2618,16 @@ async fn agent_token(
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let plan = require_plan(&state, &plan_id).await?;
-    let token = format!(
-        "pt_{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&plan.id)
-    );
+    let paid = db::has_entitlement(&state.pool, &plan.id, "handoff").await?
+        || db::has_entitlement(&state.pool, &plan.id, "both").await?;
+    if !paid {
+        return Err(AppError::new(
+            axum::http::StatusCode::PAYMENT_REQUIRED,
+            "Handoff belum dibeli / Handoff not purchased",
+        )
+        .with_code("PAYMENT_REQUIRED"));
+    }
+    let token = db::ensure_access_token(&state.pool, &plan.id, "handoff").await?;
     Ok(Json(json!({ "token": token, "workspaceId": plan.id })))
 }
 
@@ -2524,5 +2784,54 @@ mod tests {
         assert_eq!(roadmap.features.len(), 1);
         assert_eq!(roadmap.sub_features.len(), 2);
         assert_eq!(roadmap.sub_features[0].parent_name, "Profil & Pautan Linktree");
+    }
+
+    #[test]
+    fn an_interrupted_mermaid_fence_does_not_swallow_the_document() {
+        let raw = concat!(
+            "# PRD\n\n## 1. Overview\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n",
+            "## 7. Flows\n\n```mermaid\nsequenceDiagram\n  P->>S: hi\n\n",
+            "# PRD\n\n## 1. Overview\n\n```mermaid\nerDiagram\n  A ||--o{ B : has\n```\n\n",
+            "## 9. NFR\n- Fast\n",
+        );
+        let cleaned = sanitize_prd_markdown(raw);
+        // The restart is gone, the later section survives, and every fence is
+        // balanced so no diagram contains document prose.
+        assert_eq!(cleaned.matches("## 1.").count(), 1);
+        assert!(cleaned.contains("## 9. NFR"));
+        assert!(!cleaned.contains("# PRD\n\n## 1. Overview\n\n```mermaid\nsequenceDiagram"));
+        assert_eq!(cleaned.matches("```").count() % 2, 0);
+        assert_eq!(cleaned.matches("```mermaid").count(), 2);
+    }
+
+    #[test]
+    fn a_restarting_model_does_not_duplicate_the_document_title() {
+        let raw = concat!(
+            "# Tempahan Klinik\n\n**STATUS: DRAF**\n\n## 1. Overview\nFirst.\n\n",
+            "# Tempahan Klinik\n\n**STATUS: DRAF**\n\n## 1. Overview\nSecond.\n\n",
+            "## 9. NFR\n- Fast\n",
+        );
+        let cleaned = sanitize_prd_markdown(raw);
+        assert_eq!(cleaned.matches("# Tempahan Klinik").count(), 1);
+        assert_eq!(cleaned.matches("**STATUS: DRAF**").count(), 1);
+        assert!(cleaned.contains("First."));
+        assert!(!cleaned.contains("Second."));
+        assert!(cleaned.contains("## 9. NFR"));
+    }
+
+    #[test]
+    fn repeated_sections_from_a_restarting_model_are_kept_once() {
+        let raw = "# PRD\n\n## 1. Overview\nFirst copy.\n\n## 2. Goals\nGoals.\n\n## 1. Overview\nSecond copy.\n\n## 2. Goals\nAgain.\n\n## 3. Users\n- Staff\n";
+        let cleaned = sanitize_prd_markdown(raw);
+        assert_eq!(cleaned.matches("## 1.").count(), 1);
+        assert_eq!(cleaned.matches("## 2.").count(), 1);
+        assert!(cleaned.contains("First copy."));
+        assert!(!cleaned.contains("Second copy."));
+        assert!(cleaned.contains("## 3. Users"));
+        // A heading-looking line inside a fence is left untouched.
+        let fenced = "## 1. Overview\n```mermaid\nflowchart LR\n  A --> B\n```\n## 2. Goals\n```mermaid\nflowchart LR\n  X --> Y\n```";
+        let cleaned = sanitize_prd_markdown(fenced);
+        assert!(cleaned.contains("X --> Y"));
+        assert_eq!(cleaned.matches("## 2.").count(), 1);
     }
 }

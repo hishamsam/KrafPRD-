@@ -593,6 +593,197 @@ pub async fn remove_attachment(
     Ok(())
 }
 
+/* ------------------------------ entitlements ----------------------------- */
+
+/// Record a paid artefact. `stripe_id` is unique so webhook retries are no-ops.
+/// Returns true only for the first insert.
+pub async fn insert_entitlement(
+    pool: &SqlitePool,
+    plan_id: &str,
+    feature: &str,
+    stripe_id: &str,
+    email: Option<&str>,
+) -> AppResult<bool> {
+    let result = sqlx::query(
+        "INSERT INTO entitlements (id, plan_id, feature, stripe_id, email, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(stripe_id) DO NOTHING",
+    )
+    .bind(new_id())
+    .bind(plan_id)
+    .bind(feature)
+    .bind(stripe_id)
+    .bind(email)
+    .bind(now_iso())
+    .execute(pool)
+    .await?;
+    if result.rows_affected() != 1 {
+        return Ok(false);
+    }
+    // Every purchase gets a recovery secret so the buyer can find it again
+    // without an account.
+    let _ = sqlx::query(
+        "UPDATE entitlements SET claim_secret = ? WHERE stripe_id = ? AND claim_secret IS NULL",
+    )
+    .bind(new_claim_secret())
+    .bind(stripe_id)
+    .execute(pool)
+    .await;
+    Ok(true)
+}
+
+fn new_claim_secret() -> String {
+    format!("cl_{}", new_id().replace('-', ""))
+}
+
+/// The recovery secret for a plan, if it was purchased.
+pub async fn claim_secret_for_plan(pool: &SqlitePool, plan_id: &str) -> AppResult<Option<String>> {
+    let row = sqlx::query(
+        "SELECT claim_secret FROM entitlements WHERE plan_id = ? AND claim_secret IS NOT NULL ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(plan_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|r| r.try_get::<Option<String>, _>("claim_secret").ok().flatten()))
+}
+
+/// Everything a buyer owns, looked up by the secret they kept.
+pub async fn entitlements_by_claim(
+    pool: &SqlitePool,
+    claim_secret: &str,
+) -> AppResult<Vec<(String, String, String)>> {
+    let rows = sqlx::query(
+        "SELECT plan_id, feature, stripe_id FROM entitlements WHERE claim_secret = ? ORDER BY created_at DESC",
+    )
+    .bind(claim_secret)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r.try_get::<String, _>("plan_id").ok()?,
+                r.try_get::<String, _>("feature").ok()?,
+                r.try_get::<String, _>("stripe_id").ok()?,
+            ))
+        })
+        .collect())
+}
+
+/// Admin/support search: recent purchases, optionally narrowed by buyer email.
+pub async fn recent_purchases(
+    pool: &SqlitePool,
+    email: Option<&str>,
+    limit: i64,
+) -> AppResult<Vec<PurchaseRow>> {
+    let rows = sqlx::query(
+        "SELECT plan_id, feature, stripe_id, email, claim_secret, created_at FROM entitlements
+         WHERE feature NOT LIKE '%:%' AND (? IS NULL OR lower(email) = lower(?))
+         ORDER BY created_at DESC LIMIT ?",
+    )
+    .bind(email)
+    .bind(email)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            Some(PurchaseRow {
+                plan_id: r.try_get("plan_id").ok()?,
+                feature: r.try_get("feature").ok()?,
+                stripe_id: r.try_get("stripe_id").ok()?,
+                email: r.try_get("email").ok()?,
+                claim_secret: r.try_get("claim_secret").ok()?,
+                created_at: r.try_get("created_at").ok()?,
+            })
+        })
+        .collect())
+}
+
+pub struct PurchaseRow {
+    pub plan_id: String,
+    pub feature: String,
+    pub stripe_id: String,
+    pub email: Option<String>,
+    pub claim_secret: Option<String>,
+    pub created_at: String,
+}
+
+/// Support action: invalidate the old link and issue a fresh one. Every row of
+/// the same purchase moves together, so no stale link survives.
+pub async fn rotate_claim_secret(pool: &SqlitePool, stripe_id: &str) -> AppResult<Option<String>> {
+    let Some(row) = sqlx::query("SELECT plan_id, email FROM entitlements WHERE stripe_id = ?")
+        .bind(stripe_id)
+        .fetch_optional(pool)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let plan_id: String = row.try_get("plan_id")?;
+    let email: Option<String> = row.try_get("email")?;
+    let secret = new_claim_secret();
+    let result = sqlx::query(
+        "UPDATE entitlements SET claim_secret = ? WHERE plan_id = ? AND (email IS ? OR email = ?)",
+    )
+    .bind(&secret)
+    .bind(&plan_id)
+    .bind(&email)
+    .bind(&email)
+    .execute(pool)
+    .await?;
+    Ok((result.rows_affected() > 0).then_some(secret))
+}
+
+pub async fn has_entitlement(pool: &SqlitePool, plan_id: &str, feature: &str) -> AppResult<bool> {
+    let row = sqlx::query("SELECT 1 FROM entitlements WHERE plan_id = ? AND feature = ? LIMIT 1")
+        .bind(plan_id)
+        .bind(feature)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Opaque per-plan token. Not derivable from the plan id.
+pub async fn ensure_access_token(
+    pool: &SqlitePool,
+    plan_id: &str,
+    feature: &str,
+) -> AppResult<String> {
+    if let Some(row) = sqlx::query("SELECT token FROM plan_access_tokens WHERE plan_id = ? AND feature = ?")
+        .bind(plan_id)
+        .bind(feature)
+        .fetch_optional(pool)
+        .await?
+    {
+        return Ok(row.try_get::<String, _>("token")?);
+    }
+    let token = format!("pt_{}", new_id().replace('-', ""));
+    sqlx::query(
+        "INSERT INTO plan_access_tokens (token, plan_id, feature, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(&token)
+    .bind(plan_id)
+    .bind(feature)
+    .bind(now_iso())
+    .execute(pool)
+    .await?;
+    Ok(token)
+}
+
+pub async fn resolve_access_token(
+    pool: &SqlitePool,
+    token: &str,
+    feature: &str,
+) -> AppResult<Option<String>> {
+    let row = sqlx::query("SELECT plan_id FROM plan_access_tokens WHERE token = ? AND feature = ?")
+        .bind(token)
+        .bind(feature)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.and_then(|r| r.try_get::<String, _>("plan_id").ok()))
+}
+
 /* -------------------------------- settings ------------------------------- */
 
 pub async fn get_setting(pool: &SqlitePool, key: &str) -> AppResult<Option<serde_json::Value>> {
@@ -622,4 +813,87 @@ pub async fn set_setting(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod entitlement_tests {
+    use super::*;
+
+    async fn temp_pool() -> (SqlitePool, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("krafprd-test-{}", new_id()));
+        let pool = init_pool(&dir).await.expect("pool");
+        (pool, dir)
+    }
+
+    #[tokio::test]
+    async fn entitlement_is_granted_once_and_tokens_are_opaque() {
+        let (pool, dir) = temp_pool().await;
+        let plan = create_plan(&pool, "idea", "en", None, None).await.unwrap();
+
+        assert!(!has_entitlement(&pool, &plan.id, "handoff").await.unwrap());
+
+        assert!(insert_entitlement(&pool, &plan.id, "handoff", "cs_test_1", Some("a@b.c"))
+            .await
+            .unwrap());
+        // Webhook retry must not re-grant.
+        assert!(!insert_entitlement(&pool, &plan.id, "handoff", "cs_test_1", Some("a@b.c"))
+            .await
+            .unwrap());
+        assert!(has_entitlement(&pool, &plan.id, "handoff").await.unwrap());
+
+        let token = ensure_access_token(&pool, &plan.id, "handoff").await.unwrap();
+        assert!(token.starts_with("pt_"));
+        assert_eq!(
+            token,
+            ensure_access_token(&pool, &plan.id, "handoff").await.unwrap(),
+            "token must be stable per plan"
+        );
+        assert_eq!(
+            resolve_access_token(&pool, &token, "handoff").await.unwrap(),
+            Some(plan.id.clone())
+        );
+        assert_eq!(resolve_access_token(&pool, &token, "prd_bundle").await.unwrap(), None);
+        assert!(!token.contains(&plan.id), "token must not embed the plan id");
+
+        // Another plan's token is a different value.
+        let other = create_plan(&pool, "idea2", "en", None, None).await.unwrap();
+        let other_token = ensure_access_token(&pool, &other.id, "handoff").await.unwrap();
+        assert_ne!(token, other_token);
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn purchase_gets_one_recovery_secret_and_rotate_invalidates_it() {
+        let dir = std::env::temp_dir().join(format!("krafprd-claim-{}", new_id()));
+        let pool = init_pool(&dir).await.expect("pool");
+        let plan = create_plan(&pool, "idea", "en", None, None).await.unwrap();
+
+        assert!(insert_entitlement(&pool, &plan.id, "handoff", "cs_1", Some("a@b.c"))
+            .await
+            .unwrap());
+        let secret = claim_secret_for_plan(&pool, &plan.id).await.unwrap();
+        assert!(secret.as_deref().unwrap_or("").starts_with("cl_"));
+        assert_eq!(entitlements_by_claim(&pool, &secret.clone().unwrap()).await.unwrap().len(), 1);
+
+        // Admin listing shows the purchase with its link.
+        let listed = recent_purchases(&pool, Some("A@B.C"), 10).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].claim_secret, secret);
+
+        // Rotate: old link dies, new link works, same row count.
+        let fresh = rotate_claim_secret(&pool, "cs_1").await.unwrap().unwrap();
+        assert_ne!(fresh, secret.unwrap());
+        assert!(entitlements_by_claim(&pool, "cl_missing").await.unwrap().is_empty());
+        assert_eq!(entitlements_by_claim(&pool, &fresh).await.unwrap().len(), 1);
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

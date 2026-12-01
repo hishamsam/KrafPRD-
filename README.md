@@ -69,6 +69,41 @@ Environment variables (all optional):
 | `OPENAI_MODEL` | preset default | Fallback primary model |
 | `OPENAI_PRD_MODEL` | `OPENAI_MODEL` | Fallback PRD writer model |
 | `KRAFPRD_MOCK_UPSTREAM` | unset | Dev-only proxy target for `/api/mock/*` (E2E) |
+| `APP_ORIGIN` | `http://localhost:8787` | Allowed CORS origin and Stripe success/cancel base URL |
+| `ADMIN_KEY` | empty | Enables `X-Admin-Key`-guarded endpoints; empty = they do not exist |
+| `STRIPE_SECRET_KEY` | empty | Enables paid handoff checkout when set |
+| `STRIPE_WEBHOOK_SECRET` | empty | Verifies `POST /api/billing/webhook` |
+| `STRIPE_PRICE_HANDOFF` / `_PRD_BUNDLE` / `_BOTH` | empty | One-time Stripe price ids |
+
+## Paid handoff (optional)
+
+The free/BYOK flow is unchanged and never requires an account. Only the **Agent
+Execution Handoff** (`GET /api/plan/{id}/agent-handoff`) is gated: without a
+purchase it returns a short labelled preview; a purchase unlocks the full
+agent prompt, Context7 setup, PRD reference and task details.
+
+- `POST /api/plan/{id}/purchase-link` `{"feature":"handoff"}` → Stripe Checkout URL
+- `POST /api/billing/webhook` → Stripe `checkout.session.completed` (signature verified in-process)
+- `GET /api/plan/{id}/entitlements` → `{features, handoffToken, paymentsEnabled}`
+
+With no Stripe env vars, the app runs exactly as before and the buy button
+reports that payments are not configured.
+
+### Recovery & support (no accounts)
+
+A purchase gets an opaque `claim_secret` and the tasks page shows
+`GET /api/claim/{secret}` — the buyer's only way back if they lose the device.
+There is no account to manage.
+
+Admin (all 404 when `ADMIN_KEY` is unset, guarded by the `X-Admin-Key` header):
+
+```bash
+curl -H "X-Admin-Key: $ADMIN_KEY" "localhost:8787/api/admin/purchases?email=buyer@example.com"
+curl -X POST -H "X-Admin-Key: $ADMIN_KEY" "localhost:8787/api/admin/purchases/<stripeId>/rotate"
+```
+
+`rotate` invalidates the old link and returns the new one. Use the Stripe
+dashboard for revenue, refunds and tax.
 
 To reuse a database created by the legacy Node server, start with `DATA_DIR=./legacy/server/data`. The SQLx migration is idempotent and adds any missing columns.
 

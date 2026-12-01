@@ -1,6 +1,8 @@
+pub mod billing;
 pub mod llm;
 pub mod mock_proxy;
 pub mod plan;
+pub mod support;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,6 +23,7 @@ pub enum GenEvent {
 pub struct AppState {
     pub pool: SqlitePool,
     pub config: Arc<Config>,
+    pub http: reqwest::Client,
     pub jobs: Arc<Mutex<HashMap<String, serde_json::Value>>>,
     pub subscribers: Arc<Mutex<HashMap<String, broadcast::Sender<GenEvent>>>>,
 }
@@ -30,6 +33,7 @@ impl AppState {
         Self {
             pool,
             config: Arc::new(config),
+            http: reqwest::Client::new(),
             jobs: Arc::new(Mutex::new(HashMap::new())),
             subscribers: Arc::new(Mutex::new(HashMap::new())),
         }

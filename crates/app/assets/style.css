@@ -2027,6 +2027,7 @@ textarea.inline-input {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   padding: 7px 13px;
   margin-bottom: 14px;
   border-radius: 999px;
@@ -2120,6 +2121,69 @@ textarea.inline-input {
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--text-subtle);
+}
+
+.chat-thread { display: flex; flex-direction: column; gap: 8px; }
+
+.chat-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-soft);
+  font-size: 0.78rem;
+  min-width: 0;
+}
+
+.chat-target-label { color: var(--text-subtle); }
+.chat-target-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent);
+}
+
+.chat-suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-suggestions button {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--text-subtle);
+  font-size: 0.72rem;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.chat-suggestions button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.chat-suggestions button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.chat-bubble.revision { border-left: 3px solid var(--accent); }
+.chat-bubble.revision.busy { flex-direction: row; align-items: center; flex-wrap: wrap; }
+
+.chat-version {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.prd-progress-pct { font-variant-numeric: tabular-nums; }
+.prd-progress-track {
+  flex: 1 1 120px;
+  height: 4px;
+  min-width: 90px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  overflow: hidden;
+}
+.prd-progress-track > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
 }
 
 .chat-input { display: flex; gap: 8px; align-items: flex-end; }
@@ -2366,6 +2430,45 @@ textarea.inline-input {
 
 .tasks-tab, .feature-tree-tab { display: flex; flex-direction: column; gap: 14px; padding: 4px; }
 
+/* Handoff upsell: shown on the tasks page until the handoff is purchased. */
+.handoff-upsell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--card);
+}
+.handoff-upsell p { margin: 4px 0 0; max-width: 74ch; }
+.handoff-perks {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+  color: var(--muted-fg);
+}
+.handoff-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--bg-elev);
+}
+.claim-code {
+  display: inline-block;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  word-break: break-all;
+}
+
 .tasks-tab-head {
   display: flex;
   align-items: center;
@@ -2507,6 +2610,15 @@ textarea.inline-input {
 }
 
 .task-item.done .task-check { background: var(--ok); border-color: var(--ok); }
+
+.gen-inline-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 150px;
+}
+.gen-inline-progress .prd-progress-track { flex: 1 1 auto; }
+.gen-inline-progress .prd-progress-pct { font-size: 0.78rem; font-weight: 600; color: var(--accent); }
 
 .job-steps { display: flex; flex-wrap: wrap; gap: 10px; }
 .job-step { display: flex; align-items: center; gap: 7px; font-size: 0.82rem; color: var(--text-muted); }

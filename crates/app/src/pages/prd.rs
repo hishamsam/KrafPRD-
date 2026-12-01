@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use wasm_bindgen::{prelude::Closure, JsCast};
 
 use crate::components::*;
 use crate::i18n::{fill, strings};
@@ -32,8 +33,35 @@ pub fn PrdStep() -> impl IntoView {
     let chat_input = RwSignal::new(String::new());
     let chat_busy = RwSignal::new(false);
     let chat_open = RwSignal::new(true);
+    // Streamed progress as a percentage. A PRD is 13 fixed sections, so the
+    // highest `## <n>.` seen gives a cheap, honest estimate with no server
+    // changes.
+    let progress = RwSignal::new(0u32);
     let generating_tasks = RwSignal::new(false);
     let job = RwSignal::new(Option::<GenerateJob>::None);
+    // Feature stages of task generation, surfaced as a percentage. The server
+    // only reports how many features are done, so the total is the roadmap's
+    // feature count.
+    let tasks_progress = Signal::derive(move || {
+        let total = job
+            .get()
+            .map(|j| j.total_features)
+            .filter(|total| *total > 0)
+            .unwrap_or_else(|| {
+                payload
+                    .get()
+                    .plan
+                    .roadmap
+                    .as_ref()
+                    .map(|r| r.features.len() as i64)
+                    .unwrap_or(0)
+            });
+        if !generating_tasks.get() || total <= 0 {
+            return 0;
+        }
+        let done = job.get().map(|j| j.done_features).unwrap_or(0);
+        (((done * 100) / total).clamp(0, 95)) as u32
+    });
 
     // Mirror refreshed server state into local signals.
     Effect::new(move |_| {
@@ -56,6 +84,30 @@ pub fn PrdStep() -> impl IntoView {
         }
     });
 
+    // Rendering Mermaid in the middle of a stream blocks the browser for
+    // hundreds of ms on big diagrams, so the streamer flips this flag while
+    // text is arriving and flips it back once, at the end.
+    fn set_streaming(streaming: RwSignal<bool>, active: bool) {
+        streaming.set(active);
+        if let Some(root) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+        {
+            let _ = if active {
+                root.set_attribute("data-kraf-streaming", "1")
+            } else {
+                root.remove_attribute("data-kraf-streaming")
+            };
+        }
+        // Clearing the marker must flush the deferred pass. A final `content`
+        // set sometimes produces no signal change (same string, error path, or
+        // a revision that returned the PRD unchanged), so relying on the
+        // MarkdownView effect alone can leave diagrams unrendered forever.
+        if !active {
+            render_mermaid();
+        }
+    }
+
     let generate_prd = Callback::new({
         let plan_id = plan_id.clone();
         let ctx = ctx.clone();
@@ -66,19 +118,49 @@ pub fn PrdStep() -> impl IntoView {
             let plan_id = plan_id.clone();
             let byom = store.effective_byom();
             editing.set(false);
-            streaming.set(true);
+            set_streaming(streaming, true);
+            progress.set(0);
             error.set(None);
             content.set(String::new());
             selected_version.set(0);
+            // Watchdog: if the stream stalls for two minutes (dead connection,
+            // provider timeout) stop the spinner instead of hanging forever.
+            let watchdog = StoredValue::new_local(js_sys::Date::now());
+            let reset_watchdog = move || watchdog.set_value(js_sys::Date::now());
+            reset_watchdog();
+            let watchdog_tick = Closure::<dyn FnMut()>::new(move || {
+                if !streaming.get_untracked() {
+                    return;
+                }
+                if js_sys::Date::now() - watchdog.get_value() > 120_000.0 {
+                    set_streaming(streaming, false);
+                    error.set(Some(
+                        strings(store.lang.get_untracked())
+                            .prd_stream_stalled
+                            .to_string(),
+                    ));
+                }
+            });
+            if let Some(window) = web_sys::window() {
+                let _ = window.set_interval_with_callback_and_timeout_and_arguments_0(
+                    watchdog_tick.as_ref().unchecked_ref(),
+                    5_000,
+                );
+            }
             let ctx = ctx.clone();
+            let notify_delta = move |buffer: &mut String, delta: &str| {
+                buffer.push_str(delta);
+                reset_watchdog();
+            };
             leptos::task::spawn_local(async move {
                 let mut buffer = String::new();
                 let mut last_flush = 0.0_f64;
                 let result = crate::api::generate_prd(&plan_id, &byom, |delta| {
-                    buffer.push_str(delta);
+                    notify_delta(&mut buffer, delta);
                     let now = js_sys::Date::now();
-                    if now - last_flush >= 60.0 {
+                    if now - last_flush >= 150.0 {
                         last_flush = now;
+                        progress.set(prd_progress(&buffer));
                         content.set(buffer.clone());
                     }
                 })
@@ -92,8 +174,9 @@ pub fn PrdStep() -> impl IntoView {
                         error.set(Some(message));
                     }
                 }
-                streaming.set(false);
+                watchdog_tick.forget();
                 ctx.reload();
+                set_streaming(streaming, false);
             });
         }
     });
@@ -112,7 +195,8 @@ pub fn PrdStep() -> impl IntoView {
             let plan_id = plan_id.clone();
             let byom = store.effective_byom();
             editing.set(false);
-            streaming.set(true);
+            set_streaming(streaming, true);
+            progress.set(prd_progress(&existing));
             error.set(None);
             let ctx = ctx.clone();
             leptos::task::spawn_local(async move {
@@ -121,8 +205,9 @@ pub fn PrdStep() -> impl IntoView {
                 let result = crate::api::continue_prd(&plan_id, &existing, &byom, |delta| {
                     buffer.push_str(delta);
                     let now = js_sys::Date::now();
-                    if now - last_flush >= 60.0 {
+                    if now - last_flush >= 150.0 {
                         last_flush = now;
+                        progress.set(prd_progress(&buffer));
                         content.set(buffer.clone());
                     }
                 })
@@ -137,8 +222,8 @@ pub fn PrdStep() -> impl IntoView {
                         error.set(Some(message));
                     }
                 }
-                streaming.set(false);
                 ctx.reload();
+                set_streaming(streaming, false);
             });
         }
     });
@@ -249,6 +334,8 @@ pub fn PrdStep() -> impl IntoView {
             editing.set(false);
             chat_input.set(String::new());
             chat_busy.set(true);
+            set_streaming(streaming, true);
+            progress.set(0);
             error.set(None);
 
             let mut history = chat_messages.get_untracked();
@@ -274,8 +361,9 @@ pub fn PrdStep() -> impl IntoView {
                         crate::api::ChatStreamEvent::Text(delta) => {
                             buffer.push_str(&delta);
                             let now = js_sys::Date::now();
-                            if now - last_flush >= 60.0 {
+                            if now - last_flush >= 150.0 {
                                 last_flush = now;
+                                progress.set(prd_progress(&buffer));
                                 content.set(buffer.clone());
                             }
                         }
@@ -294,7 +382,9 @@ pub fn PrdStep() -> impl IntoView {
                     error.set(Some(message));
                 }
                 chat_busy.set(false);
-                scroll_to_bottom("prd-chat-scroll");
+                // Clearing the streaming marker also re-renders Mermaid once,
+                // now that the document is no longer changing.
+                set_streaming(streaming, false);
                 ctx.reload();
             });
         }
@@ -384,6 +474,8 @@ pub fn PrdStep() -> impl IntoView {
             .into_any();
         }
         let text = content.get();
+        // While streaming the content can still be empty (the model is thinking),
+        // so the loading state — not the "no PRD yet" empty state — must win.
         if text.trim().is_empty() && !streaming.get() {
             return view! {
                 <div class="center-pad">
@@ -392,6 +484,14 @@ pub fn PrdStep() -> impl IntoView {
                     <button class="btn primary" on:click=move |_| generate_prd.run(())>
                         <Icon name="sparkles"/>{move || strings(lang.get()).prd_generate_now}
                     </button>
+                </div>
+            }
+            .into_any();
+        }
+        if text.trim().is_empty() {
+            return view! {
+                <div class="center-pad">
+                    <Spinner label=strings(lang.get()).prd_generating.to_string()/>
                 </div>
             }
             .into_any();
@@ -426,8 +526,9 @@ pub fn PrdStep() -> impl IntoView {
         view! {
             <div class="tasks-tab">
                 {is_generating.then(|| view! {
-                    <div class="streaming-banner">
+                    <div class="streaming-banner prd-progress">
                         <span class="spinner sm"></span>
+                        <span class="prd-progress-pct">{move || format!("{}%", tasks_progress.get())}</span>
                         <span>{move || {
                             let base = strings(lang.get()).tasks_generating;
                             match job.get() {
@@ -435,6 +536,9 @@ pub fn PrdStep() -> impl IntoView {
                                 _ => base.to_string(),
                             }
                         }}</span>
+                        <span class="prd-progress-track">
+                            <span style=move || format!("width:{}%", tasks_progress.get())></span>
+                        </span>
                     </div>
                 })}
                 {(!current_tasks.is_empty()).then(move || view! {
@@ -642,6 +746,9 @@ pub fn PrdStep() -> impl IntoView {
         .into_any()
     };
 
+    // Each assistant turn edited the PRD, so it carries the version it
+    // produced. Linking the message to that version keeps the revision
+    // visibly attached to the document instead of reading as loose chat.
     let chat_views = move || {
         let messages = chat_messages.get();
         if messages.is_empty() {
@@ -650,24 +757,52 @@ pub fn PrdStep() -> impl IntoView {
             }
             .into_any();
         }
+        let version_numbers: Vec<String> = versions
+            .get()
+            .into_iter()
+            .rev()
+            .map(|version| version.version.to_string())
+            .collect();
+        let mut revised = 0usize;
         view! {
-            <div>
+            <div class="chat-thread">
                 {messages.into_iter().map(|message| {
                     let is_user = message.role == "user";
-                    let class = if is_user { "chat-bubble user" } else { "chat-bubble" };
+                    let class = if is_user { "chat-bubble user" } else { "chat-bubble revision" };
+                    // Assistant replies consume versions oldest-first, so the
+                    // newest reply maps to the newest version.
+                    let version = if is_user {
+                        None
+                    } else {
+                        let label = version_numbers.get(revised).cloned();
+                        revised += 1;
+                        label
+                    };
                     view! {
                         <div class=class>
                             <span class="chat-role">
                                 {move || if is_user { lang.get().pick("Anda", "You") } else { "KrafPRD AI" }}
                             </span>
                             <p>{message.text()}</p>
+                            {version.map(|version| view! {
+                                <span class="chat-version">
+                                    <Icon name="doc" size=12/>
+                                    {move || fill(
+                                        &strings(lang.get()).prd_chat_applied,
+                                        &[("version", &version)],
+                                    )}
+                                </span>
+                            })}
                         </div>
                     }
                 }).collect_view()}
                 {chat_busy.get().then(|| view! {
-                    <div class="chat-bubble">
+                    <div class="chat-bubble revision busy">
                         <span class="spinner sm"></span>
-                        {move || strings(lang.get()).prd_chat_sending}
+                        <span>{move || strings(lang.get()).prd_chat_sending}</span>
+                        <span class="prd-progress-track">
+                            <span style=move || format!("width:{}%", progress.get())></span>
+                        </span>
                     </div>
                 })}
             </div>
@@ -839,11 +974,25 @@ pub fn PrdStep() -> impl IntoView {
                             </aside>
                             <div class="prd-doc">
                                 {move || streaming.get().then(|| view! {
-                                    <div class="streaming-banner">
+                                    <div class="streaming-banner prd-progress">
                                         <span class="spinner sm"></span>
-                                        {move || strings(lang.get()).prd_generating}
+                                        <span class="prd-progress-pct">{move || format!("{}%", progress.get())}</span>
+                                        <span>{move || if chat_busy.get() {
+                                            strings(lang.get()).prd_chat_sending
+                                        } else {
+                                            strings(lang.get()).prd_generating
+                                        }}</span>
+                                        <span class="prd-progress-track">
+                                            <span style=move || format!("width:{}%", progress.get())></span>
+                                        </span>
                                     </div>
                                 })}
+                                {move || (!streaming.get()).then(|| error.get().map(|message| view! {
+                                    <div class="streaming-banner error">
+                                        <Icon name="alert"/>
+                                        <span>{message}</span>
+                                    </div>
+                                }))}
                                 {doc_pane()}
                             </div>
                         </div>
@@ -895,6 +1044,30 @@ pub fn PrdStep() -> impl IntoView {
                         </button>
                     </div>
                     <p class="muted small">{move || strings(lang.get()).prd_chat_subtitle}</p>
+                    <div class="chat-target">
+                        <Icon name="doc" size=13/>
+                        <span class="chat-target-label">{move || strings(lang.get()).prd_chat_target_label}</span>
+                        <strong class="chat-target-title">{move || {
+                            let title = payload.get().plan.display_title();
+                            if title.is_empty() { "PRD".to_string() } else { title }
+                        }}</strong>
+                    </div>
+                    <div class="chat-suggestions">
+                        <button
+                            type="button"
+                            disabled=move || chat_busy.get() || streaming.get()
+                            on:click=move |_| chat_input.set(
+                                strings(lang.get_untracked()).prd_chat_suggest_security.to_string()
+                            )
+                        >{move || strings(lang.get()).prd_chat_suggest_security}</button>
+                        <button
+                            type="button"
+                            disabled=move || chat_busy.get() || streaming.get()
+                            on:click=move |_| chat_input.set(
+                                strings(lang.get_untracked()).prd_chat_suggest_flow.to_string()
+                            )
+                        >{move || strings(lang.get()).prd_chat_suggest_flow}</button>
+                    </div>
                 </div>
 
                 <div class="chat-scroll" id="prd-chat-scroll">
@@ -1125,4 +1298,44 @@ pub fn tasks_to_markdown(tasks: &[GeneratedTask], heading: &str) -> String {
         }
     }
     out
+}
+
+// Section count of the PRD template (`## 1.` … `## 13.`).
+const PRD_SECTIONS: usize = 13;
+
+/// Percentage of the PRD template already streamed, from the highest
+/// `## <n>.` heading anywhere in a partially-received document. Never
+/// reports 100: the closing sections are short and arriving section 13 is
+/// not the same as a finished document.
+fn prd_progress(text: &str) -> u32 {
+    let mut highest = 0usize;
+    for line in text.lines() {
+        let line = line.trim_start();
+        let Some(rest) = line.strip_prefix("## ") else {
+            continue;
+        };
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(n) = digits.parse::<usize>() {
+            highest = highest.max(n.min(PRD_SECTIONS));
+        }
+    }
+    ((highest * 100) / PRD_SECTIONS).min(95) as u32
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::prd_progress;
+
+    #[test]
+    fn progress_follows_highest_section_and_never_finishes_early() {
+        assert_eq!(prd_progress(""), 0);
+        assert_eq!(prd_progress("# PRD\n\nSome prose."), 0);
+        assert_eq!(prd_progress("## 1. Overview\n"), 7);
+        // Sub-headings and prose must not be mistaken for a section.
+        assert_eq!(prd_progress("## 6. Functional\n### 6.1 Actor\n- 13. not a heading\n"), 46);
+        assert_eq!(prd_progress("## 12. Open Questions\n## 13. Glossary\n"), 95);
+        // Out-of-order output takes the highest section seen.
+        assert_eq!(prd_progress("## 9. NFR\n## 3. Users\n"), 69);
+    }
 }

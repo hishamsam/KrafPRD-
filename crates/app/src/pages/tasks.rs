@@ -35,6 +35,35 @@ pub fn TasksWorkspace() -> impl IntoView {
     let selected_feature = RwSignal::new("__all__".to_string());
     let dragging_id = RwSignal::new(Option::<String>::None);
     let drag_col = RwSignal::new(Option::<&'static str>::None);
+    let paid = RwSignal::new(crate::api::Entitlements::default());
+    let purchasing = RwSignal::new(false);
+    let progress = RwSignal::new(Option::<GenerateJob>::None);
+
+    // Percentage for the inline generation progress. The server reports finished
+    // features only, so the roadmap's feature count is the total.
+    let gen_pct = Signal::derive(move || {
+        if !generating.get() {
+            return 0;
+        }
+        let total = progress
+            .get()
+            .map(|j| j.total_features)
+            .filter(|total| *total > 0)
+            .unwrap_or_else(|| {
+                payload
+                    .get()
+                    .plan
+                    .roadmap
+                    .as_ref()
+                    .map(|r| r.features.len() as i64)
+                    .unwrap_or(0)
+            });
+        if total <= 0 {
+            return 0;
+        }
+        let done = progress.get().map(|j| j.done_features).unwrap_or(0);
+        (((done * 100) / total).clamp(0, 95)) as u32
+    });
 
     let live_stream = StoredValue::new_local(Option::<web_sys::EventSource>::None);
     let active_stream = StoredValue::new_local(Option::<web_sys::EventSource>::None);
@@ -61,8 +90,13 @@ pub fn TasksWorkspace() -> impl IntoView {
         plan_id.set(id.clone());
         loading.set(true);
         let id_stream = id.clone();
+        let id_paid = id.clone();
         leptos::task::spawn_local(async move {
-            match crate::api::get_plan(&id).await {
+            let result = crate::api::get_plan(&id).await;
+            if let Ok(entitlements) = crate::api::get_entitlements(&id_paid).await {
+                paid.set(entitlements);
+            }
+            match result {
                 Ok(loaded) => {
                     tasks.set(loaded.tasks.clone());
                     payload.set(loaded);
@@ -74,6 +108,7 @@ pub fn TasksWorkspace() -> impl IntoView {
         if let Ok(source) = crate::api::subscribe_generation(
             &id_stream,
             move |job| {
+                progress.set(Some(job.clone()));
                 if job.status == "running" {
                     generating.set(true);
                 } else if job.status == "done" || job.status == "error" {
@@ -611,24 +646,57 @@ pub fn TasksWorkspace() -> impl IntoView {
                             <Icon name="list"/>{move || strings(lang.get()).tasks_view_list}
                         </button>
                     </div>
+                    <Show when=move || generating.get()>
+                        <span class="gen-inline-progress">
+                            <span class="prd-progress-track">
+                                <span style=move || format!("width:{}%", gen_pct.get())></span>
+                            </span>
+                            <span class="prd-progress-pct">{move || format!("{}%", gen_pct.get())}</span>
+                        </span>
+                    </Show>
                     <Show when=move || !tasks.get().is_empty()>
                         <button class="btn ghost sm" on:click=move |_| {
-                            let prompt = build_batch_prompt(
+                            let is_paid = paid.get_untracked().has_handoff();
+                            let mut prompt = build_batch_prompt(
                                 &tasks.get_untracked(),
                                 &payload.get_untracked(),
                                 lang.get_untracked(),
                             );
+                            if !is_paid {
+                                prompt.push('\n');
+                                prompt.push_str(&free_copies_note(lang.get_untracked()));
+                            }
                             copy_to_clipboard(&prompt);
-                            store.notify(strings(lang.get_untracked()).prd_tasks_copied);
+                            store.notify(if is_paid {
+                                strings(lang.get_untracked()).prd_tasks_copied
+                            } else {
+                                strings(lang.get_untracked()).tasks_copy_all_free
+                            });
                         }>
                             <Icon name="copy"/>{move || strings(lang.get()).tasks_copy_all}
                         </button>
                         <button class="btn ghost sm" on:click=move |_| {
-                            let cmd = build_connected_cli(&plan_id.get_untracked());
-                            copy_to_clipboard(&cmd);
-                            store.notify(strings(lang.get_untracked()).common_copied);
+                            let handoff = paid.get_untracked();
+                            let id = plan_id.get_untracked();
+                            match handoff.handoff_token.as_deref() {
+                                Some(token) => {
+                                    let cmd = build_connected_cli(&id, Some(token));
+                                    copy_to_clipboard(&cmd);
+                                    store.notify(strings(lang.get_untracked()).common_copied);
+                                }
+                                // Unpaid: one way in — buy, or see the preview.
+                                None => {
+                                    let cmd = build_connected_cli(&id, None);
+                                    copy_to_clipboard(&cmd);
+                                    store.notify(strings(lang.get_untracked()).tasks_preview_copied);
+                                }
+                            }
                         }>
-                            <Icon name="external"/>{move || strings(lang.get()).tasks_copy_connected}
+                            <Icon name="external"/>{move || if paid.get().has_handoff() {
+                                strings(lang.get()).tasks_copy_connected
+                            } else {
+                                strings(lang.get()).tasks_copy_preview
+                            }}
                         </button>
                     </Show>
                     <button class="btn ghost sm" on:click=move |_| generate.run(()) disabled=move || generating.get()>
@@ -645,6 +713,74 @@ pub fn TasksWorkspace() -> impl IntoView {
                     </button>
                 </div>
             </div>
+
+            {move || (!paid.get().has_handoff() && paid.get().payments_enabled).then(|| view! {
+                <div class="tasks-tab wide-tab" style="padding-bottom:0">
+                    <div class="handoff-upsell">
+                        <div>
+                            <strong>{move || strings(lang.get()).tasks_handoff_upsell_title}</strong>
+                            <p class="muted small">{move || strings(lang.get()).tasks_handoff_upsell_body}</p>
+                            <ul class="handoff-perks small">
+                                <li>{move || strings(lang.get()).tasks_handoff_perk_prompt}</li>
+                                <li>{move || strings(lang.get()).tasks_handoff_perk_context7}</li>
+                                <li>{move || strings(lang.get()).tasks_handoff_perk_details}</li>
+                            </ul>
+                        </div>
+                        <button
+                            class="btn primary sm"
+                            disabled=move || purchasing.get()
+                            on:click=move |_| {
+                                let id = plan_id.get_untracked();
+                                if id.is_empty() {
+                                    return;
+                                }
+                                purchasing.set(true);
+                                let store = store;
+                                leptos::task::spawn_local(async move {
+                                    match crate::api::purchase_handoff(&id).await {
+                                        Ok(url) => {
+                                            let _ = web_sys::window()
+                                                .and_then(|w| w.open_with_url_and_target(&url, "_blank").ok());
+                                        }
+                                        Err(message) => store.notify(message),
+                                    }
+                                    purchasing.set(false);
+                                });
+                            }
+                        >
+                            <Icon name="sparkles"/>{move || if purchasing.get() {
+                                strings(lang.get()).common_loading
+                            } else {
+                                strings(lang.get()).tasks_buy_handoff
+                            }}
+                        </button>
+                    </div>
+                </div>
+            })}
+
+            {move || paid.get().claim_url.clone().map(|url| view! {
+                <div class="tasks-tab wide-tab" style="padding-bottom:0">
+                    <div class="handoff-recovery">
+                        <div>
+                            <strong>{move || strings(lang.get()).tasks_claim_title}</strong>
+                            <p class="muted small">{move || strings(lang.get()).tasks_claim_body}</p>
+                            <code class="claim-code">{url.clone()}</code>
+                        </div>
+                        <button class="btn ghost sm" on:click=move |_| {
+                            copy_to_clipboard(&url);
+                            store.notify(strings(lang.get_untracked()).common_copied);
+                        }>
+                            <Icon name="copy"/>{move || strings(lang.get()).common_copy}
+                        </button>
+                    </div>
+                </div>
+            })}
+
+            {move || (!paid.get().has_handoff() && !paid.get().payments_enabled).then(|| view! {
+                <div class="tasks-tab wide-tab" style="padding-bottom:0">
+                    <p class="muted small">{move || strings(lang.get()).tasks_handoff_soon}</p>
+                </div>
+            })}
 
             {move || error.get().map(|message| view! {
                 <div class="tasks-tab wide-tab" style="padding-bottom:0">
@@ -738,11 +874,15 @@ fn current_origin() -> String {
         .unwrap_or_else(|| "http://localhost:8787".to_string())
 }
 
-fn build_connected_cli(plan_id: &str) -> String {
+fn build_connected_cli(plan_id: &str, token: Option<&str>) -> String {
     let origin = current_origin();
-    format!(
-        "curl -fsSL {origin}/api/plan/{plan_id}/agent-handoff?context7=1"
-    )
+    match token {
+        Some(token) => format!(
+            "curl -fsSL \"{origin}/api/plan/{plan_id}/agent-handoff?context7=1&token={token}\""
+        ),
+        // Unpaid: fetching this prints the limited preview and the buy hint.
+        None => format!("curl -fsSL {origin}/api/plan/{plan_id}/agent-handoff?context7=1"),
+    }
 }
 
 pub fn build_task_prompt(
@@ -793,15 +933,16 @@ pub fn build_task_prompt(
 fn build_batch_prompt(tasks: &[GeneratedTask], payload: &PlanPayload, lang: Lang) -> String {
     let origin = current_origin();
     let title = payload.plan.display_title();
-    let label = if lang == Lang::En {
-        "Full Handoff"
-    } else {
-        "Rujukan Penuh"
-    };
+    let en = lang == Lang::En;
     let mut lines = vec![
-        format!("# KrafPRD Task Backlog — {title}"),
+        if en {
+            format!("# KrafPRD Task Backlog — {title}")
+        } else {
+            format!("# Senarai Tugas KrafPRD — {title}")
+        },
         format!(
-            "{label}: `curl -fsSL {origin}/api/plan/{}/agent-handoff?context7=1`",
+            "{}: `curl -fsSL {origin}/api/plan/{}/agent-handoff?context7=1`",
+            if en { "Full handoff" } else { "Handoff penuh" },
             payload.plan.id
         ),
         "use context7".to_string(),
@@ -814,4 +955,14 @@ fn build_batch_prompt(tasks: &[GeneratedTask], payload: &PlanPayload, lang: Lang
         }
     }
     lines.join("\n")
+}
+
+/// Appended to the free copy so the buyer-facing value stays visible without
+/// hiding what the paid handoff adds.
+fn free_copies_note(lang: Lang) -> String {
+    if lang == Lang::En {
+        "> Task titles and details from KrafPRD. The agent-ready prompt, Context7 setup\n> and PRD reference are included in the paid handoff.\n".to_string()
+    } else {
+        "> Tajuk dan butiran tugas daripada KrafPRD. Prompt sedia ejen, persediaan Context7\n> dan rujukan PRD disertakan dalam handoff berbayar.\n".to_string()
+    }
 }

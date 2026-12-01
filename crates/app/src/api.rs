@@ -12,6 +12,51 @@ use crate::types::*;
 
 const API: &str = "/api";
 
+/// Where paid artefacts stand for a plan. `handoffToken` is set once the
+/// handoff (or the both bundle) has been purchased.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entitlements {
+    #[serde(default)]
+    pub features: std::collections::HashMap<String, bool>,
+    #[serde(default)]
+    pub handoff_token: Option<String>,
+    #[serde(default)]
+    pub payments_enabled: bool,
+    /// The buyer's opaque recovery link. Keep it: it is the only way back
+    /// without an account.
+    #[serde(default)]
+    pub claim_url: Option<String>,
+}
+
+impl Entitlements {
+    fn owns(&self, feature: &str) -> bool {
+        self.features.get(feature).copied().unwrap_or(false)
+    }
+
+    pub fn has_handoff(&self) -> bool {
+        self.owns("handoff") || self.owns("both")
+    }
+}
+
+pub async fn get_entitlements(plan_id: &str) -> Result<Entitlements, String> {
+    get(&format!("/plan/{plan_id}/entitlements")).await
+}
+
+pub async fn purchase_handoff(plan_id: &str) -> Result<String, String> {
+    let value: Value = post(
+        &format!("/plan/{plan_id}/purchase-link"),
+        &serde_json::json!({ "feature": "handoff" }),
+    )
+    .await?;
+    value
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "Tiada URL pembayaran / No checkout URL".to_string())
+}
+
+
 async fn parse_error(response: gloo_net::http::Response) -> String {
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
@@ -476,7 +521,7 @@ async fn read_prd_stream(
     let mut out = String::new();
     let mut pending = String::new();
 
-    while let Some(chunk) = handle.next_chunk().await? {
+    while let Some(chunk) = handle.next_chunk().await.map_err(|e| e.to_string())? {
         pending.push_str(&chunk);
         if let Some(index) = pending.find(ERROR_MARKER) {
             let safe = pending[..index].to_string();

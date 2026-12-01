@@ -88,30 +88,6 @@ fn qa_block(qa: &QuestionAnswers, language: &str) -> String {
     }
 }
 
-fn attachments_block(attachments: &[Attachment], language: &str) -> String {
-    if attachments.is_empty() {
-        return if is_en(language) { "(none)" } else { "(tiada)" }.into();
-    }
-    let mut remaining = 6000usize;
-    let mut parts = Vec::new();
-    for attachment in attachments {
-        let Some(text) = attachment.text.as_deref() else {
-            continue;
-        };
-        if remaining == 0 {
-            break;
-        }
-        let slice: String = text.chars().take(remaining).collect();
-        remaining = remaining.saturating_sub(slice.chars().count());
-        parts.push(format!("### {}\n{}", attachment.file_name, slice));
-    }
-    if parts.is_empty() {
-        if is_en(language) { "(none)" } else { "(tiada)" }.into()
-    } else {
-        parts.join("\n\n")
-    }
-}
-
 fn roadmap_text(roadmap: &Option<Roadmap>) -> String {
     let Some(roadmap) = roadmap else {
         return "(belum disusun)".into();
@@ -817,7 +793,40 @@ Peraturan:
 - Rujuk ID keperluan PRD (cth. AUTH-1, TRX-2) serta entiti model data `snake_case` yang relevan daripada konteks PRD jika ada.
 - Bahasa output MESTI Bahasa Melayu Malaysia yang jelas dan profesional."###;
 
-pub fn tasks_prompt(plan: &Plan, rag: &RagContextPack) -> Vec<Msg> {
+/// Same task decomposition restricted to a subset of the roadmap.
+///
+/// Task generation runs one model call per feature so the UI can report real
+/// progress; `only` carries that single feature (and its sub-features) into the
+/// same prompt. When nothing matches, the full roadmap is used so a per-feature
+/// call can never produce an empty prompt.
+pub fn tasks_prompt_for(
+    plan: &Plan,
+    rag: &RagContextPack,
+    only: Option<&str>,
+) -> Vec<Msg> {
+    let scoped = plan.roadmap.as_ref().and_then(|roadmap| {
+        let name = only?;
+        let feature = roadmap
+            .features
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(name))?;
+        Some(Roadmap {
+            title: roadmap.title.clone(),
+            features: vec![feature.clone()],
+            sub_features: roadmap
+                .sub_features
+                .iter()
+                .filter(|s| s.parent_name == feature.name)
+                .cloned()
+                .collect(),
+        })
+    });
+    let scoped_plan = scoped.as_ref().map(|roadmap| {
+        let mut copy = plan.clone();
+        copy.roadmap = Some(roadmap.clone());
+        copy
+    });
+    let plan = scoped_plan.as_ref().unwrap_or(plan);
     let en = is_en(&plan.language);
     let prd_excerpt: String = plan
         .generated_prd
@@ -825,8 +834,22 @@ pub fn tasks_prompt(plan: &Plan, rag: &RagContextPack) -> Vec<Msg> {
         .map(|prd| prd.chars().take(9000).collect())
         .unwrap_or_default();
 
+    // The prompt carries the whole PRD excerpt and RAG context, so the model can
+    // see every other feature. State the single feature being decomposed up
+    // front, otherwise a per-feature call spills tasks across the product.
+    let scope_line = only
+        .map(|name| {
+            if en {
+                format!("TASK SCOPE: {name}\nProduce tasks ONLY for this feature and its sub-features.\n\n")
+            } else {
+                format!("SKOP TUGASAN: {name}\nHasilkan tugasan HANYA untuk ciri ini dan sub-cirinya.\n\n")
+            }
+        })
+        .unwrap_or_default();
+
     let mut user = format!(
-        "{}:\n{}\n\n{}:\n{}\n\n{}:\n{}",
+        "{}{}:\n{}\n\n{}:\n{}\n\n{}:\n{}",
+        scope_line,
         if en { "IDEA" } else { "IDEA PRODUK" },
         plan.idea,
         if en { "TECH STACK" } else { "TIMBUNAN TEKNOLOGI" },
@@ -866,4 +889,73 @@ pub fn tasks_prompt(plan: &Plan, rag: &RagContextPack) -> Vec<Msg> {
         ),
         msg("user", user),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan_with(features: &[&str], subs: &[(&str, &str)]) -> Plan {
+        let mut plan = Plan {
+            id: "p".into(),
+            idea: "idea".into(),
+            language: "ms".into(),
+            title: Some("T".into()),
+            step: 1,
+            status: "draft".into(),
+            tech_stack: TechStack::default(),
+            extras: Vec::new(),
+            question_answers: QuestionAnswers::default(),
+            experience: None,
+            budget: None,
+            plan_type: "app".into(),
+            prd_addon_reserved: false,
+            paywall_seen: false,
+            roadmap: None,
+            model_provider: None,
+            model_name: None,
+            workspace_id: None,
+            workspace_name: None,
+            generated_prd: None,
+            versions: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        plan.roadmap = Some(Roadmap {
+            title: "T".into(),
+            features: features
+                .iter()
+                .map(|name| Feature {
+                    id: None,
+                    name: name.to_string(),
+                    summary: "s".into(),
+                })
+                .collect(),
+            sub_features: subs
+                .iter()
+                .map(|(parent, name)| crate::model::SubFeature {
+                    id: None,
+                    name: name.to_string(),
+                    summary: "s".into(),
+                    parent_name: parent.to_string(),
+                })
+                .collect(),
+        });
+        plan
+    }
+
+    #[test]
+    fn scoped_task_prompt_carries_only_the_requested_feature() {
+        let plan = plan_with(&["Tempahan", "Rekod"], &[("Tempahan", "Kalendar"), ("Rekod", "Profil")]);
+        let rag = RagContextPack::default();
+        let scoped = tasks_prompt_for(&plan, &rag, Some("Rekod"));
+        let user = &scoped[1].content;
+        assert!(user.contains("Rekod"));
+        assert!(user.contains("Profil"));
+        assert!(!user.contains("Tempahan"));
+        // An unknown feature name must not produce an empty prompt.
+        let fallback = tasks_prompt_for(&plan, &rag, Some("Tiada"));
+        assert!(fallback[1].content.contains("Tempahan"));
+        assert!(fallback[1].content.contains("Rekod"));
+    }
 }

@@ -5,6 +5,7 @@ Answers every /v1/chat/completions call with a valid JSON payload or a
 Markdown PRD depending on what the KrafPRD prompt asks for.
 """
 import json
+import time
 import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -203,17 +204,44 @@ class Handler(BaseHTTPRequestHandler):
         system = " ".join(m.get("content", "") for m in messages if m.get("role") == "system")
         user = " ".join(m.get("content", "") for m in messages if m.get("role") == "user")
         stream = body.get("stream", False)
+        lowered_system = system.lower()
         lowered_user = user.lower()
         is_continue = "continue immediately" in lowered_user
         if os.environ.get("MOCK_DEBUG"):
-            print("USER HEAD:", user[:200].replace("\n"," "), "| CONTINUE:", is_continue, flush=True)
-
-        lowered_system = system.lower()
-        lowered_user = user.lower()
+            print(
+                "SYSTEM:",
+                lowered_system[:100],
+                "\n  USER:",
+                lowered_user[:140].replace("\n", " "),
+                flush=True,
+            )
         if "soalan penemuan" in lowered_system or "discovery questions" in lowered_system:
             payload = QUESTIONS
         elif "tugasan pelaksanaan" in lowered_system or "implementation tasks" in lowered_system:
-            payload = TASKS
+            # Task generation asks one feature at a time. Read the explicit scope
+            # line rather than searching the whole prompt: the PRD excerpt in it
+            # mentions every feature.
+            scope = next(
+                (
+                    line.split(":", 1)[1].strip()
+                    for line in user.splitlines()
+                    if line.lower().startswith(("task scope:", "skop tugasan:"))
+                ),
+                None,
+            )
+            scoped = [
+                t
+                for t in TASKS["tasks"]
+                if scope and t["featureName"].lower() == scope.lower()
+            ]
+            if scoped:
+                payload = {"tasks": scoped}
+            elif "peta ciri diluluskan" in lowered_user or "approved feature" in lowered_user:
+                # The workflow falls back to one whole-plan call when the
+                # blueprint arrives without the feature list.
+                payload = TASKS
+            else:
+                payload = {"tasks": TASKS["tasks"][:1]}
         elif "arkitek perisian yang pragmatik" in lowered_system or "pragmatic software architect" in lowered_system:
             payload = TECH
         elif "pelan induk ciri" in lowered_system or "feature blueprint" in lowered_system:
@@ -271,6 +299,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def send_json(self, payload):
+        # Optional latency so slow-path UI states (progress bars) can be
+        # observed; unset in normal runs.
+        delay = float(os.environ.get("MOCK_DELAY_MS", "0")) / 1000
+        if delay:
+            time.sleep(delay)
         raw = json.dumps(payload, ensure_ascii=False).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

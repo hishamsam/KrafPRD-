@@ -1,3 +1,4 @@
+mod billing;
 mod config;
 mod db;
 mod error;
@@ -38,6 +39,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api = Router::new()
         .route("/health", get(health))
         .merge(routes::llm::router())
+        .merge(routes::billing::router())
+        .merge(routes::support::router())
         .merge(routes::plan::router())
         // Local development helper: proxy BYOM calls to a model server that does
         // not send CORS headers (e.g. a local mock). Disabled unless enabled via env.
@@ -47,11 +50,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let static_files = ServeDir::new(&config.static_dir)
         .fallback(ServeFile::new(index));
 
+    // The SPA is served same-origin, so only the configured origin (plus
+    // localhost dev) may call the API cross-origin.
+    let allowed_origin = config
+        .billing
+        .origin
+        .parse::<axum::http::HeaderValue>()
+        .ok();
+    let cors = match allowed_origin {
+        Some(origin) => CorsLayer::new()
+            .allow_origin(origin)
+            .allow_methods(tower_http::cors::Any)
+            .allow_headers(tower_http::cors::Any),
+        None => CorsLayer::new(),
+    };
+
     let app = Router::new()
         .nest("/api", api)
         .fallback_service(static_files)
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

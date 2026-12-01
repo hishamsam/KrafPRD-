@@ -14,12 +14,43 @@ pub struct LlmDefaults {
     pub configured: bool,
 }
 
+/// One-time checkout for a paid artefact. All fields optional: when unset the
+/// paywall degrades to "payments unavailable" and the free flow is untouched.
+#[derive(Debug, Clone, Default)]
+pub struct Billing {
+    pub secret_key: String,
+    pub webhook_secret: String,
+    pub price_handoff: String,
+    pub price_prd_bundle: String,
+    pub price_both: String,
+    pub origin: String,
+}
+
+impl Billing {
+    pub fn enabled(&self) -> bool {
+        !self.secret_key.is_empty() && !self.webhook_secret.is_empty()
+    }
+
+    pub fn price_for(&self, feature: &str) -> Option<&str> {
+        let price = match feature {
+            "handoff" => &self.price_handoff,
+            "prd_bundle" => &self.price_prd_bundle,
+            "both" => &self.price_both,
+            _ => return None,
+        };
+        (!price.is_empty()).then_some(price.as_str())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub port: u16,
     pub data_dir: PathBuf,
     pub static_dir: PathBuf,
     pub llm: LlmDefaults,
+    pub billing: Billing,
+    /// Empty disables the admin endpoints entirely (404, no hint they exist).
+    pub admin_key: String,
 }
 
 fn load_env_files() {
@@ -78,6 +109,15 @@ impl Config {
             port,
             data_dir,
             static_dir,
+            admin_key: env_or("ADMIN_KEY", ""),
+            billing: Billing {
+                secret_key: env_or("STRIPE_SECRET_KEY", ""),
+                webhook_secret: env_or("STRIPE_WEBHOOK_SECRET", ""),
+                price_handoff: env_or("STRIPE_PRICE_HANDOFF", ""),
+                price_prd_bundle: env_or("STRIPE_PRICE_PRD_BUNDLE", ""),
+                price_both: env_or("STRIPE_PRICE_BOTH", ""),
+                origin: trim_trailing_slashes(&env_or("APP_ORIGIN", "http://localhost:8787")),
+            },
             llm: LlmDefaults {
                 provider,
                 protocol: Protocol::parse(&env_or("LLM_PROTOCOL", preset.protocol.as_str())),
