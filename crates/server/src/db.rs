@@ -815,6 +815,225 @@ pub async fn set_setting(
     Ok(())
 }
 
+/* ---------------------------------- rag ---------------------------------- */
+
+#[derive(Debug, Clone)]
+pub struct RagChunkRow {
+    pub id: String,
+    pub source_type: String,
+    pub source_id: String,
+    pub title: String,
+    pub section: String,
+    pub tags: String,
+    pub content: String,
+    pub rank_score: f64,
+}
+
+fn map_rag_chunk_row(row: &sqlx::sqlite::SqliteRow, has_rank: bool) -> RagChunkRow {
+    RagChunkRow {
+        id: row.try_get("id").unwrap_or_default(),
+        source_type: row.try_get("source_type").unwrap_or_default(),
+        source_id: row.try_get("source_id").unwrap_or_default(),
+        title: row.try_get("title").unwrap_or_default(),
+        section: row.try_get("section").unwrap_or_default(),
+        tags: row.try_get("tags").unwrap_or_default(),
+        content: row.try_get("content").unwrap_or_default(),
+        rank_score: if has_rank {
+            row.try_get("rank_score").unwrap_or(0.0)
+        } else {
+            0.0
+        },
+    }
+}
+
+pub async fn count_rag_chunks(pool: &SqlitePool, plan_id: &str) -> AppResult<i64> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rag_chunks WHERE plan_id = ?")
+        .bind(plan_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(count)
+}
+
+pub async fn replace_plan_chunks(
+    pool: &SqlitePool,
+    plan_id: &str,
+    preserve_web_search: bool,
+    chunks: &[crate::rag::NewChunk],
+) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    if !preserve_web_search {
+        sqlx::query("DELETE FROM rag_chunks_fts WHERE plan_id = ?")
+            .bind(plan_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM rag_chunks WHERE plan_id = ?")
+            .bind(plan_id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        // Preserve cached `web_search` chunks across normal plan re-indexing passes.
+        sqlx::query(
+            "DELETE FROM rag_chunks_fts WHERE chunk_id IN (
+                SELECT id FROM rag_chunks WHERE plan_id = ? AND source_type != 'web_search'
+             )",
+        )
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM rag_chunks WHERE plan_id = ? AND source_type != 'web_search'")
+            .bind(plan_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    insert_rag_chunks_tx(&mut tx, plan_id, chunks).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn replace_web_search_chunks(
+    pool: &SqlitePool,
+    plan_id: &str,
+    chunks: &[crate::rag::NewChunk],
+) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "DELETE FROM rag_chunks_fts WHERE chunk_id IN (
+            SELECT id FROM rag_chunks WHERE plan_id = ? AND source_type = 'web_search'
+         )",
+    )
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM rag_chunks WHERE plan_id = ? AND source_type = 'web_search'")
+        .bind(plan_id)
+        .execute(&mut *tx)
+        .await?;
+
+    insert_rag_chunks_tx(&mut tx, plan_id, chunks).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn insert_rag_chunks_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    plan_id: &str,
+    chunks: &[crate::rag::NewChunk],
+) -> AppResult<()> {
+    let ts = now_iso();
+    for chunk in chunks {
+        let id = new_id();
+        let token_est = (chunk.content.len() / 4).max(1) as i64;
+        sqlx::query(
+            "INSERT INTO rag_chunks (id, plan_id, source_type, source_id, title, section, tags, language, content, token_est, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(plan_id)
+        .bind(&chunk.source_type)
+        .bind(&chunk.source_id)
+        .bind(&chunk.title)
+        .bind(&chunk.section)
+        .bind(&chunk.tags)
+        .bind(&chunk.language)
+        .bind(&chunk.content)
+        .bind(token_est)
+        .bind(&ts)
+        .execute(&mut **tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO rag_chunks_fts (chunk_id, plan_id, title, tags, section, content)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(plan_id)
+        .bind(&chunk.title)
+        .bind(&chunk.tags)
+        .bind(&chunk.section)
+        .bind(&chunk.content)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn list_web_rag_chunks(
+    pool: &SqlitePool,
+    plan_id: &str,
+    limit: i64,
+) -> AppResult<Vec<RagChunkRow>> {
+    let rows = sqlx::query(
+        "SELECT id, source_type, source_id, title, section, tags, content
+         FROM rag_chunks
+         WHERE plan_id = ? AND source_type = 'web_search'
+         ORDER BY rowid ASC
+         LIMIT ?",
+    )
+    .bind(plan_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(|r| map_rag_chunk_row(r, false)).collect())
+}
+
+pub async fn search_rag_chunks_fts(
+    pool: &SqlitePool,
+    plan_id: &str,
+    fts_match: &str,
+    limit: i64,
+) -> AppResult<Vec<RagChunkRow>> {
+    let rows = sqlx::query(
+        "SELECT c.id, c.source_type, c.source_id, c.title, c.section, c.tags, c.content,
+                bm25(rag_chunks_fts, 0.0, 0.0, 8.0, 6.0, 4.0, 1.5) AS rank_score
+         FROM rag_chunks_fts
+         JOIN rag_chunks c ON c.id = rag_chunks_fts.chunk_id
+         WHERE rag_chunks_fts.plan_id = ? AND rag_chunks_fts MATCH ?
+         ORDER BY rank_score ASC
+         LIMIT ?",
+    )
+    .bind(plan_id)
+    .bind(fts_match)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(|r| map_rag_chunk_row(r, true)).collect())
+}
+
+pub async fn scan_rag_chunks(
+    pool: &SqlitePool,
+    plan_id: &str,
+    limit: i64,
+) -> AppResult<Vec<RagChunkRow>> {
+    let rows = sqlx::query(
+        "SELECT id, source_type, source_id, title, section, tags, content
+         FROM rag_chunks
+         WHERE plan_id = ?
+         LIMIT ?",
+    )
+    .bind(plan_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(|r| map_rag_chunk_row(r, false)).collect())
+}
+
+pub async fn get_web_rag_signature(pool: &SqlitePool, plan_id: &str) -> AppResult<Option<String>> {
+    let key = format!("web_rag_sig:{plan_id}");
+    Ok(get_setting(pool, &key)
+        .await?
+        .and_then(|v| v.as_str().map(str::to_string)))
+}
+
+pub async fn set_web_rag_signature(
+    pool: &SqlitePool,
+    plan_id: &str,
+    signature: &str,
+) -> AppResult<()> {
+    let key = format!("web_rag_sig:{plan_id}");
+    set_setting(pool, &key, &serde_json::Value::String(signature.to_string())).await
+}
+
 #[cfg(test)]
 mod entitlement_tests {
     use super::*;
@@ -892,6 +1111,55 @@ mod claim_tests {
         assert_ne!(fresh, secret.unwrap());
         assert!(entitlements_by_claim(&pool, "cl_missing").await.unwrap().is_empty());
         assert_eq!(entitlements_by_claim(&pool, &fresh).await.unwrap().len(), 1);
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod rag_db_tests {
+    use super::*;
+    use crate::rag::NewChunk;
+
+    #[tokio::test]
+    async fn rag_chunks_fts_and_web_signature_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("krafprd-rag-db-{}", new_id()));
+        let pool = init_pool(&dir).await.expect("pool");
+        let plan = create_plan(&pool, "Invoicing app", "en", None, None).await.unwrap();
+
+        let web_chunk = NewChunk {
+            source_type: "web_search".into(),
+            source_id: "https://example.com/invoicing".into(),
+            title: "Invoicing Reference".into(),
+            section: "Web Search".into(),
+            tags: "invoicing sst".into(),
+            language: "en".into(),
+            content: "Standard invoicing workflow with SST 8% calculation.".into(),
+        };
+        replace_web_search_chunks(&pool, &plan.id, &[web_chunk]).await.unwrap();
+        set_web_rag_signature(&pool, &plan.id, "sig-1").await.unwrap();
+        assert_eq!(get_web_rag_signature(&pool, &plan.id).await.unwrap().as_deref(), Some("sig-1"));
+
+        let idea_chunk = NewChunk {
+            source_type: "idea".into(),
+            source_id: plan.id.clone(),
+            title: "Product Idea".into(),
+            section: "Overview".into(),
+            tags: "invoicing".into(),
+            language: "en".into(),
+            content: "Build an SME invoicing portal.".into(),
+        };
+        // Replacing plan chunks with preserve_web_search = true keeps cached web_search chunks.
+        replace_plan_chunks(&pool, &plan.id, true, &[idea_chunk]).await.unwrap();
+        assert_eq!(count_rag_chunks(&pool, &plan.id).await.unwrap(), 2);
+        assert_eq!(list_web_rag_chunks(&pool, &plan.id, 8).await.unwrap().len(), 1);
+
+        let fts_hits = search_rag_chunks_fts(&pool, &plan.id, "\"invoicing\"*", 10).await.unwrap();
+        assert_eq!(fts_hits.len(), 2);
+
+        let scanned = scan_rag_chunks(&pool, &plan.id, 10).await.unwrap();
+        assert_eq!(scanned.len(), 2);
 
         pool.close().await;
         let _ = std::fs::remove_dir_all(dir);
