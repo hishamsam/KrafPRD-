@@ -170,64 +170,146 @@ pub fn DashboardPage() -> impl IntoView {
                     let payment_requests = d.payment_requests.clone();
                     let plans = d.plans.clone();
                     let plan_count = plans.len();
+                    let is_admin = d.user.role == "admin";
+                    let email_sidebar = email.clone();
+                    let tier_sidebar = tier_str.clone();
+                    let tier_kpi = tier_str.clone();
+                    let sub_status_kpi = sub_status.clone();
+                    let period_end_kpi = period_end.clone();
 
                     view! {
-                        <div class="dashboard-grid">
-                            <section class="dashboard-card dash-account-card">
-                                <div class="dash-card-head">
-                                    <div class="dash-identity">
-                                        <span class="muted small">{move || strings(lang.get()).auth_email}</span>
-                                        <h2 class="dash-email">{email}</h2>
-                                    </div>
-                                    <span class=move || if is_premium { "tier-badge premium" } else { "tier-badge free" }>
-                                        {move || tier_label(lang.get(), &tier_str)}
-                                    </span>
+                        <div class="admin-workbench">
+                            <aside class="admin-sidebar">
+                                <div class="admin-sidebar-brand">
+                                    <span class="admin-sidebar-logo"><Icon name="logo" size=18/></span>
+                                    <span>"KrafPRD"</span>
+                                    <span class="admin-sidebar-badge">{move || tier_label(lang.get(), &tier_sidebar)}</span>
                                 </div>
 
-                                <div class="dash-stats">
-                                    <div class="dash-stat">
-                                        <span class="muted small">{move || strings(lang.get()).dash_sub_status}</span>
-                                        <strong>{move || sub_status_label(lang.get(), &sub_status)}</strong>
-                                    </div>
-                                    <div class="dash-stat">
-                                        <span class="muted small">{move || strings(lang.get()).dash_next_due}</span>
+                                <div class="admin-sidebar-group">
+                                    <span class="admin-sidebar-heading">{move || lang.get().pick("MENU UTAMA", "MAIN MENU")}</span>
+                                    <a class="admin-nav-item active" href="#dash-overview">
+                                        <Icon name="board" size=15/>
+                                        <span>{move || lang.get().pick("Ringkasan Akaun", "Account Overview")}</span>
+                                    </a>
+                                    {(!is_premium).then(|| view! {
+                                        <a class="admin-nav-item" href="#dash-billing">
+                                            <Icon name="sparkles" size=15/>
+                                            <span>{move || strings(lang.get()).qr_pay_title}</span>
+                                        </a>
+                                    })}
+                                    <a class="admin-nav-item" href="#dash-plans">
+                                        <Icon name="doc" size=15/>
+                                        <span>{move || strings(lang.get()).dash_plans_title}</span>
+                                    </a>
+                                </div>
+
+                                <div class="admin-sidebar-group">
+                                    <span class="admin-sidebar-heading">{move || lang.get().pick("RUANG KERJA", "WORKSPACE")}</span>
+                                    <a class="admin-nav-item" href="/">
+                                        <Icon name="plus" size=15/>
+                                        <span>{move || strings(lang.get()).dash_plans_create}</span>
+                                    </a>
+                                    {is_admin.then(|| view! {
+                                        <a class="admin-nav-item admin-link" href="/admin">
+                                            <Icon name="settings" size=15/>
+                                            <span>{move || strings(lang.get()).nav_admin}</span>
+                                        </a>
+                                    })}
+                                </div>
+
+                                <div class="admin-sidebar-foot">
+                                    <span class="admin-sidebar-heading">{move || strings(lang.get()).dash_quota_label}</span>
+                                    <div class="admin-sidebar-foot-row">
                                         <strong class="tabular">
-                                            {move || match period_end.as_deref() {
+                                            {move || if is_premium {
+                                                "∞".to_string()
+                                            } else {
+                                                format!("{remaining} / {limit}")
+                                            }}
+                                        </strong>
+                                        <a class="admin-sidebar-foot-cta" href="/" aria-label="Studio">
+                                            <Icon name="arrow-right" size=14/>
+                                        </a>
+                                    </div>
+                                    <span class="admin-sidebar-email dash-email">{email_sidebar}</span>
+                                </div>
+                            </aside>
+
+                            <div class="admin-canvas" id="dash-overview">
+                                <div class="admin-kpi-row">
+                                    <div class="admin-kpi-card">
+                                        <div class="admin-kpi-top">
+                                            <span class="muted small">{move || strings(lang.get()).auth_email}</span>
+                                            <span class="admin-kpi-icon accent"><Icon name="sparkles" size=15/></span>
+                                        </div>
+                                        <strong class="admin-kpi-val dash-kpi-text">{email}</strong>
+                                        <span class=move || if is_premium { "tier-badge premium" } else { "tier-badge free" }>
+                                            {move || tier_label(lang.get(), &tier_kpi)}
+                                        </span>
+                                    </div>
+
+                                    <div class="admin-kpi-card">
+                                        <div class="admin-kpi-top">
+                                            <span class="muted small">{move || strings(lang.get()).dash_sub_status}</span>
+                                            <span class="admin-kpi-icon"><Icon name="check" size=15/></span>
+                                        </div>
+                                        <strong class="admin-kpi-val">{move || sub_status_label(lang.get(), &sub_status_kpi)}</strong>
+                                        <span class="admin-kpi-sub muted small">
+                                            {move || match period_end_kpi.as_deref() {
                                                 Some(dt) if !dt.is_empty() => format_date_short(dt),
                                                 _ => strings(lang.get()).dash_no_due_date.to_string(),
                                             }}
-                                        </strong>
+                                        </span>
                                     </div>
-                                    <div class="dash-stat dash-stat-wide">
-                                        <div class="dash-quota-row">
+
+                                    <div class="admin-kpi-card">
+                                        <div class="admin-kpi-top">
                                             <span class="muted small">{move || strings(lang.get()).dash_quota_label}</span>
-                                            <strong class="tabular">
-                                                {move || if is_premium {
-                                                    strings(lang.get()).dash_quota_unlimited.to_string()
-                                                } else {
-                                                    fill(
-                                                        strings(lang.get()).dash_quota_remaining,
-                                                        &[
-                                                            ("remaining", &remaining.to_string()),
-                                                            ("limit", &limit.to_string()),
-                                                            ("used", &used.to_string()),
-                                                        ],
-                                                    )
-                                                }}
-                                            </strong>
+                                            <span class="admin-kpi-icon"><Icon name="graph" size=15/></span>
                                         </div>
-                                        {(!is_premium).then(|| view! {
-                                            <div class="dash-quota-bar" aria-hidden="true">
-                                                <div
-                                                    class=if quota_full { "dash-quota-fill full" } else { "dash-quota-fill" }
-                                                    style=format!("width: {quota_pct}%")
-                                                ></div>
-                                            </div>
-                                        })}
+                                        <strong class="admin-kpi-val tabular">
+                                            {move || if is_premium {
+                                                "∞".to_string()
+                                            } else {
+                                                format!("{remaining} / {limit}")
+                                            }}
+                                        </strong>
+                                        {if is_premium {
+                                            view! {
+                                                <span class="admin-kpi-sub muted small">{move || strings(lang.get()).dash_quota_unlimited}</span>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <div class="dash-quota-bar" aria-hidden="true">
+                                                    <div
+                                                        class=if quota_full { "dash-quota-fill full" } else { "dash-quota-fill" }
+                                                        style=format!("width: {quota_pct}%")
+                                                    ></div>
+                                                </div>
+                                            }.into_any()
+                                        }}
+                                    </div>
+
+                                    <div class="admin-kpi-card">
+                                        <div class="admin-kpi-top">
+                                            <span class="muted small">{move || strings(lang.get()).dash_plans_title}</span>
+                                            <span class="admin-kpi-icon"><Icon name="doc" size=15/></span>
+                                        </div>
+                                        <strong class="admin-kpi-val tabular">{plan_count}</strong>
+                                        <span class="admin-kpi-sub muted small">
+                                            {move || fill(strings(lang.get()).dash_quota_remaining, &[
+                                                ("remaining", &remaining.to_string()),
+                                                ("limit", &limit.to_string()),
+                                                ("used", &used.to_string()),
+                                            ])}
+                                        </span>
                                     </div>
                                 </div>
 
-                                <div class="dash-billing-actions">
+                                {((!is_premium) || !payment_requests.is_empty() || has_customer).then(|| view! {
+                                    <section class="dashboard-card" id="dash-billing">
+                                        <div class="dash-billing-actions">
                                     {(!is_premium).then(|| {
                                         let price = if manual_cfg.price_rm.trim().is_empty() {
                                             "12".to_string()
@@ -360,10 +442,11 @@ pub fn DashboardPage() -> impl IntoView {
                                             {move || strings(lang.get()).dash_portal_cta}
                                         </button>
                                     })}
-                                </div>
-                            </section>
+                                        </div>
+                                    </section>
+                                })}
 
-                            <section class="dashboard-card dash-plans-card">
+                            <section class="dashboard-card dash-plans-card" id="dash-plans">
                                 <div class="dash-plans-head">
                                     <h2>{move || strings(lang.get()).dash_plans_title}</h2>
                                     <span class="dash-count-pill tabular">{plan_count}</span>
@@ -415,6 +498,7 @@ pub fn DashboardPage() -> impl IntoView {
                                     }.into_any()
                                 }}
                             </section>
+                            </div>
                         </div>
                     }.into_any()
                 } else {

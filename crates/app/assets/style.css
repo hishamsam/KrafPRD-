@@ -3590,9 +3590,23 @@ textarea.inline-input {
 
 .admin-mid-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(260px, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
   gap: 18px;
   align-items: start;
+}
+
+.admin-left-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.dash-kpi-text {
+  font-size: 0.96rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .admin-perf-split {
@@ -3648,6 +3662,8 @@ textarea.inline-input {
 }
 
 .admin-input {
+  width: 100%;
+  min-width: 0;
   min-height: 38px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -3677,7 +3693,7 @@ textarea.inline-input {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  flex: 1 1 160px;
+  min-width: 0;
 }
 
 .admin-search-form {
@@ -3722,9 +3738,15 @@ textarea.inline-input {
 
 .admin-settings-form {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
   align-items: end;
+}
+
+.admin-settings-form button[type="submit"] {
+  grid-column: 1 / -1;
+  justify-self: start;
+  white-space: nowrap;
 }
 
 .admin-field-full {

@@ -298,7 +298,6 @@ define_strings! {
     dash_status_past_due: "Tertunggak" / "Past Due",
     dash_status_canceled: "Dibatalkan" / "Canceled",
     dash_status_inactive: "Tidak Aktif" / "Inactive",
-    dash_next_due: "Tarikh Pembaharuan Seterusnya" / "Next Billing / Due Date",
     dash_no_due_date: "Tiada tarikh bil aktif" / "No active billing date",
     dash_quota_label: "Kuota Penjanaan PRD Percuma" / "Free Tier PRD Quota",
     dash_quota_remaining: "{remaining} daripada {limit} baki ({used} digunakan)" / "{remaining} of {limit} remaining ({used} used)",

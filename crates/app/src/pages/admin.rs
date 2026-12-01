@@ -365,30 +365,116 @@ pub fn AdminPage() -> impl IntoView {
                                                 </div>
 
                                                 <div class="admin-mid-grid">
-                                                    <section class="dashboard-card admin-overview-card">
-                                                        <div class="dash-plans-head">
-                                                            <h2>{move || strings(lang.get()).admin_analytics_title}</h2>
-                                                            <span class="dash-count-pill tabular">{a.total_users}</span>
-                                                        </div>
-                                                        <div class="admin-perf-split">
-                                                            <div class="admin-perf-col">
-                                                                <span class="muted small">{move || strings(lang.get()).admin_stat_free_tier}</span>
-                                                                <strong class="admin-perf-pct tabular">{free_pct}"%"</strong>
-                                                                <div class="admin-perf-track">
-                                                                    <div class="admin-perf-fill muted-fill" style=format!("width: {free_pct}%")></div>
-                                                                </div>
-                                                                <span class="muted small tabular">{a.free_tier_users} " / " {a.total_users}</span>
+                                                    <div class="admin-left-stack">
+                                                        <section class="dashboard-card admin-overview-card">
+                                                            <div class="dash-plans-head">
+                                                                <h2>{move || strings(lang.get()).admin_analytics_title}</h2>
+                                                                <span class="dash-count-pill tabular">{a.total_users}</span>
                                                             </div>
-                                                            <div class="admin-perf-col">
-                                                                <span class="muted small">{move || lang.get().pick("Pelanggan + Premium", "Paid + Free Premium")}</span>
-                                                                <strong class="admin-perf-pct tabular">{paid_pct}"%"</strong>
-                                                                <div class="admin-perf-track">
-                                                                    <div class="admin-perf-fill cta-fill" style=format!("width: {paid_pct}%")></div>
+                                                            <div class="admin-perf-split">
+                                                                <div class="admin-perf-col">
+                                                                    <span class="muted small">{move || strings(lang.get()).admin_stat_free_tier}</span>
+                                                                    <strong class="admin-perf-pct tabular">{free_pct}"%"</strong>
+                                                                    <div class="admin-perf-track">
+                                                                        <div class="admin-perf-fill muted-fill" style=format!("width: {free_pct}%")></div>
+                                                                    </div>
+                                                                    <span class="muted small tabular">{a.free_tier_users} " / " {a.total_users}</span>
                                                                 </div>
-                                                                <span class="muted small tabular">{paid_users} " / " {a.total_users}</span>
+                                                                <div class="admin-perf-col">
+                                                                    <span class="muted small">{move || lang.get().pick("Pelanggan + Premium", "Paid + Free Premium")}</span>
+                                                                    <strong class="admin-perf-pct tabular">{paid_pct}"%"</strong>
+                                                                    <div class="admin-perf-track">
+                                                                        <div class="admin-perf-fill cta-fill" style=format!("width: {paid_pct}%")></div>
+                                                                    </div>
+                                                                    <span class="muted small tabular">{paid_users} " / " {a.total_users}</span>
+                                                                </div>
                                                             </div>
-                                                        </div>
-                                                    </section>
+                                                        </section>
+
+                                                        <section class="dashboard-card" id="admin-payments">
+                                                            <div class="dash-plans-head">
+                                                                <h2>{move || strings(lang.get()).admin_payments_title}</h2>
+                                                                <span class="dash-count-pill tabular">{move || payments.get().len()}</span>
+                                                            </div>
+                                                            {move || {
+                                                                let list = payments.get();
+                                                                if list.is_empty() {
+                                                                    view! {
+                                                                        <p class="muted">{move || strings(lang.get()).admin_payments_empty}</p>
+                                                                    }.into_any()
+                                                                } else {
+                                                                    view! {
+                                                                        <div class="admin-table-wrap">
+                                                                            <table class="admin-table">
+                                                                                <thead>
+                                                                                    <tr>
+                                                                                        <th>{move || strings(lang.get()).admin_col_email}</th>
+                                                                                        <th>{move || strings(lang.get()).admin_col_amount}</th>
+                                                                                        <th>{move || strings(lang.get()).admin_col_ref}</th>
+                                                                                        <th>{move || strings(lang.get()).admin_col_status}</th>
+                                                                                        <th>{move || strings(lang.get()).admin_col_actions}</th>
+                                                                                    </tr>
+                                                                                </thead>
+                                                                                <tbody>
+                                                                                    {list.into_iter().map(|p| {
+                                                                                        let pid = p.id.clone();
+                                                                                        let pid_approve = pid.clone();
+                                                                                        let pid_reject = pid.clone();
+                                                                                        let pid_reject_dis = pid.clone();
+                                                                                        let st = p.status.clone();
+                                                                                        let is_pending = st == "pending";
+                                                                                        let st_class = match st.as_str() {
+                                                                                            "approved" => "qr-status-pill approved",
+                                                                                            "rejected" => "qr-status-pill rejected",
+                                                                                            _ => "qr-status-pill pending",
+                                                                                        };
+                                                                                        view! {
+                                                                                            <tr>
+                                                                                                <td>{p.user_email}</td>
+                                                                                                <td class="tabular">"RM " {p.amount_rm}</td>
+                                                                                                <td><code>{p.reference}</code></td>
+                                                                                                <td>
+                                                                                                    <span class=st_class>
+                                                                                                        {move || match st.as_str() {
+                                                                                                            "approved" => strings(lang.get()).qr_status_approved,
+                                                                                                            "rejected" => strings(lang.get()).qr_status_rejected,
+                                                                                                            _ => strings(lang.get()).qr_status_pending,
+                                                                                                        }}
+                                                                                                    </span>
+                                                                                                </td>
+                                                                                                <td>
+                                                                                                    {is_pending.then(|| view! {
+                                                                                                        <div class="admin-payment-actions">
+                                                                                                            <button
+                                                                                                                type="button"
+                                                                                                                class="btn primary sm"
+                                                                                                                disabled=move || busy_payment.get().as_deref() == Some(&pid)
+                                                                                                                on:click=move |_| review_payment(pid_approve.clone(), true)
+                                                                                                            >
+                                                                                                                {move || strings(lang.get()).admin_approve_btn}
+                                                                                                            </button>
+                                                                                                            <button
+                                                                                                                type="button"
+                                                                                                                class="btn ghost sm"
+                                                                                                                disabled=move || busy_payment.get().as_deref() == Some(&pid_reject_dis)
+                                                                                                                on:click=move |_| review_payment(pid_reject.clone(), false)
+                                                                                                            >
+                                                                                                                {move || strings(lang.get()).admin_reject_btn}
+                                                                                                            </button>
+                                                                                                        </div>
+                                                                                                    })}
+                                                                                                </td>
+                                                                                            </tr>
+                                                                                        }
+                                                                                    }).collect_view()}
+                                                                                </tbody>
+                                                                            </table>
+                                                                        </div>
+                                                                    }.into_any()
+                                                                }
+                                                            }}
+                                                        </section>
+                                                    </div>
 
                                                     <section class="dashboard-card admin-settings-card" id="admin-settings">
                                                         <h2>{move || strings(lang.get()).admin_settings_title}</h2>
@@ -503,90 +589,6 @@ pub fn AdminPage() -> impl IntoView {
                                             </>
                                         }
                                     })}
-
-                                    <section class="dashboard-card admin-users-card" id="admin-payments">
-                                        <div class="dash-plans-head">
-                                            <h2>{move || strings(lang.get()).admin_payments_title}</h2>
-                                            <span class="dash-count-pill tabular">{move || payments.get().len()}</span>
-                                        </div>
-                                        {move || {
-                                            let list = payments.get();
-                                            if list.is_empty() {
-                                                view! {
-                                                    <p class="muted">{move || strings(lang.get()).admin_payments_empty}</p>
-                                                }.into_any()
-                                            } else {
-                                                view! {
-                                                    <div class="admin-table-wrap">
-                                                        <table class="admin-table">
-                                                            <thead>
-                                                                <tr>
-                                                                    <th>{move || strings(lang.get()).admin_col_email}</th>
-                                                                    <th>{move || strings(lang.get()).admin_col_amount}</th>
-                                                                    <th>{move || strings(lang.get()).admin_col_ref}</th>
-                                                                    <th>{move || strings(lang.get()).admin_col_status}</th>
-                                                                    <th>{move || strings(lang.get()).admin_col_actions}</th>
-                                                                </tr>
-                                                            </thead>
-                                                            <tbody>
-                                                                {list.into_iter().map(|p| {
-                                                                    let pid = p.id.clone();
-                                                                    let pid_approve = pid.clone();
-                                                                    let pid_reject = pid.clone();
-                                                                    let pid_reject_dis = pid.clone();
-                                                                    let st = p.status.clone();
-                                                                    let is_pending = st == "pending";
-                                                                    let st_class = match st.as_str() {
-                                                                        "approved" => "qr-status-pill approved",
-                                                                        "rejected" => "qr-status-pill rejected",
-                                                                        _ => "qr-status-pill pending",
-                                                                    };
-                                                                    view! {
-                                                                        <tr>
-                                                                            <td>{p.user_email}</td>
-                                                                            <td class="tabular">"RM " {p.amount_rm}</td>
-                                                                            <td><code>{p.reference}</code></td>
-                                                                            <td>
-                                                                                <span class=st_class>
-                                                                                    {move || match st.as_str() {
-                                                                                        "approved" => strings(lang.get()).qr_status_approved,
-                                                                                        "rejected" => strings(lang.get()).qr_status_rejected,
-                                                                                        _ => strings(lang.get()).qr_status_pending,
-                                                                                    }}
-                                                                                </span>
-                                                                            </td>
-                                                                            <td>
-                                                                                {is_pending.then(|| view! {
-                                                                                    <div class="admin-payment-actions">
-                                                                                        <button
-                                                                                            type="button"
-                                                                                            class="btn primary sm"
-                                                                                            disabled=move || busy_payment.get().as_deref() == Some(&pid)
-                                                                                            on:click=move |_| review_payment(pid_approve.clone(), true)
-                                                                                        >
-                                                                                            {move || strings(lang.get()).admin_approve_btn}
-                                                                                        </button>
-                                                                                        <button
-                                                                                            type="button"
-                                                                                            class="btn ghost sm"
-                                                                                            disabled=move || busy_payment.get().as_deref() == Some(&pid_reject_dis)
-                                                                                            on:click=move |_| review_payment(pid_reject.clone(), false)
-                                                                                        >
-                                                                                            {move || strings(lang.get()).admin_reject_btn}
-                                                                                        </button>
-                                                                                    </div>
-                                                                                })}
-                                                                            </td>
-                                                                        </tr>
-                                                                    }
-                                                                }).collect_view()}
-                                                            </tbody>
-                                                        </table>
-                                                    </div>
-                                                }.into_any()
-                                            }
-                                        }}
-                                    </section>
 
                                     <section class="dashboard-card admin-users-card" id="admin-users">
                                     <div class="dash-card-head">
