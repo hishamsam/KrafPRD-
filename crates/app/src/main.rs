@@ -4,6 +4,7 @@ mod i18n;
 mod icons;
 mod pages;
 mod store;
+mod task_helpers;
 mod types;
 mod utils;
 

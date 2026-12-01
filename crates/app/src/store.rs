@@ -160,11 +160,11 @@ impl AppStore {
                 if !server.model.trim().is_empty() {
                     return server.model;
                 }
-                return "Server default".into();
+                return strings(self.lang.get()).byom_server_default.into();
             }
         }
         if config.use_server_default {
-            return "Server default".into();
+            return strings(self.lang.get()).byom_server_default.into();
         }
         let providers = self.providers.get();
         let preset = providers.iter().find(|p| p.id == config.provider);
