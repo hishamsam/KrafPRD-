@@ -1,5 +1,5 @@
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::auth::AdminAuth;
 use crate::db;
 use crate::error::{AppError, AppResult};
-use crate::model::AdminUserSummary;
+use crate::model::{AdminUserSummary, ManualPaymentConfig};
 use crate::routes::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -16,6 +16,9 @@ pub fn router() -> Router<AppState> {
         .route("/admin/users", get(list_users))
         .route("/admin/users/{id}/tier", patch(update_user_tier))
         .route("/admin/settings", get(get_settings).put(update_settings))
+        .route("/admin/payments", get(list_payments))
+        .route("/admin/payments/{id}/approve", post(approve_payment))
+        .route("/admin/payments/{id}/reject", post(reject_payment))
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +38,15 @@ struct UpdateTierBody {
 #[serde(rename_all = "camelCase")]
 struct UpdateSettingsBody {
     free_prd_limit: i64,
+    #[serde(default)]
+    manual_payment: Option<ManualPaymentConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ReviewPaymentBody {
+    #[serde(default)]
+    admin_note: Option<String>,
 }
 
 async fn analytics(
@@ -86,8 +98,10 @@ async fn get_settings(
     _admin: AdminAuth,
 ) -> AppResult<Json<Value>> {
     let free_prd_limit = db::get_free_prd_limit(&state.pool).await?;
+    let manual_payment = db::get_manual_payment_config(&state.pool).await?;
     Ok(Json(json!({
         "freePrdLimit": free_prd_limit,
+        "manualPayment": manual_payment,
     })))
 }
 
@@ -108,9 +122,54 @@ async fn update_settings(
     )
     .await?;
 
+    if let Some(ref mp) = body.manual_payment {
+        if mp.price_rm.trim().is_empty() {
+            return Err(AppError::bad_request(
+                "Harga RM tidak boleh kosong. / Price in RM cannot be empty.",
+            ));
+        }
+        db::set_manual_payment_config(&state.pool, mp).await?;
+    }
+    let manual_payment = db::get_manual_payment_config(&state.pool).await?;
+
     Ok(Json(json!({
         "freePrdLimit": body.free_prd_limit,
+        "manualPayment": manual_payment,
     })))
+}
+
+async fn list_payments(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+) -> AppResult<Json<Value>> {
+    let payments = db::list_admin_manual_payments(&state.pool).await?;
+    Ok(Json(json!({ "payments": payments })))
+}
+
+async fn approve_payment(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+    Path(payment_id): Path<String>,
+    body: Option<Json<ReviewPaymentBody>>,
+) -> AppResult<Json<Value>> {
+    let note = body.and_then(|b| b.0.admin_note);
+    let updated = db::review_manual_payment(&state.pool, &payment_id, true, note.as_deref())
+        .await?
+        .ok_or_else(|| AppError::not_found("Rekod bayaran tidak ditemui. / Payment request not found."))?;
+    Ok(Json(json!({ "payment": updated })))
+}
+
+async fn reject_payment(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+    Path(payment_id): Path<String>,
+    body: Option<Json<ReviewPaymentBody>>,
+) -> AppResult<Json<Value>> {
+    let note = body.and_then(|b| b.0.admin_note);
+    let updated = db::review_manual_payment(&state.pool, &payment_id, false, note.as_deref())
+        .await?
+        .ok_or_else(|| AppError::not_found("Rekod bayaran tidak ditemui. / Payment request not found."))?;
+    Ok(Json(json!({ "payment": updated })))
 }
 
 #[cfg(test)]
@@ -436,6 +495,102 @@ mod tests {
         assert_eq!(dash["effectiveTier"], "free");
         assert_eq!(dash["freePrdLimit"], 5);
         assert_eq!(dash["remainingFreePrds"], 5);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn manual_qr_payment_settings_request_and_admin_approval() {
+        let (state, dir) = test_state("manual_qr", vec!["admin@example.com"]).await;
+        let app = test_app(state);
+
+        let (_, admin_cookie) = register_and_cookie(&app, "admin@example.com", "password123").await;
+        let (_, user_cookie) = register_and_cookie(&app, "buyer@example.com", "password123").await;
+
+        // Admin configures manual QR payment settings
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/admin/settings")
+                    .header(COOKIE, &admin_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "freePrdLimit": 2,
+                            "manualPayment": {
+                                "priceRm": "15",
+                                "qrImageUrl": "data:image/png;base64,TESTQR",
+                                "accountName": "KrafPRD Studio",
+                                "instructions": "Scan DuitNow QR and submit reference",
+                                "whatsapp": "+60123456789"
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // User submits manual payment reference
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/billing/manual-request")
+                    .header(COOKIE, &user_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "reference": "DN-998877" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let created: Value = serde_json::from_slice(&bytes).unwrap();
+        let payment_id = created["payment"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["payment"]["amountRm"], "15");
+        assert_eq!(created["payment"]["status"], "pending");
+
+        // Admin approves payment
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/admin/payments/{payment_id}/approve"))
+                    .header(COOKIE, &admin_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // User dashboard now shows active subscription & approved payment
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/dashboard")
+                    .header(COOKIE, &user_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let dash: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(dash["isPremium"], true);
+        assert_eq!(dash["effectiveTier"], "subscription");
+        assert_eq!(dash["manualPaymentConfig"]["priceRm"], "15");
+        assert_eq!(dash["paymentRequests"][0]["status"], "approved");
 
         let _ = std::fs::remove_dir_all(dir);
     }

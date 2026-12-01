@@ -1354,6 +1354,215 @@ pub async fn get_admin_analytics(pool: &SqlitePool) -> AppResult<crate::model::A
     })
 }
 
+async fn get_setting_str(pool: &SqlitePool, key: &str, default: &str) -> AppResult<String> {
+    match get_setting(pool, key).await? {
+        Some(serde_json::Value::String(s)) => Ok(s),
+        Some(other) => Ok(other.to_string()),
+        None => Ok(default.to_string()),
+    }
+}
+
+pub async fn get_manual_payment_config(
+    pool: &SqlitePool,
+) -> AppResult<crate::model::ManualPaymentConfig> {
+    let price_rm = get_setting_str(pool, "payment_price_rm", "12").await?;
+    let qr_image_url = get_setting_str(pool, "payment_qr_url", "").await?;
+    let account_name = get_setting_str(pool, "payment_account_name", "").await?;
+    let instructions = get_setting_str(
+        pool,
+        "payment_instructions",
+        "Imbas kod QR di atas, masukkan e-mel akaun anda pada rujukan bayaran, dan hantar nombor rujukan transaksi di bawah untuk pengaktifan.",
+    )
+    .await?;
+    let whatsapp = get_setting_str(pool, "payment_whatsapp", "").await?;
+    Ok(crate::model::ManualPaymentConfig {
+        price_rm,
+        qr_image_url,
+        account_name,
+        instructions,
+        whatsapp,
+    })
+}
+
+pub async fn set_manual_payment_config(
+    pool: &SqlitePool,
+    cfg: &crate::model::ManualPaymentConfig,
+) -> AppResult<()> {
+    set_setting(pool, "payment_price_rm", &serde_json::Value::String(cfg.price_rm.trim().to_string())).await?;
+    set_setting(pool, "payment_qr_url", &serde_json::Value::String(cfg.qr_image_url.trim().to_string())).await?;
+    set_setting(pool, "payment_account_name", &serde_json::Value::String(cfg.account_name.trim().to_string())).await?;
+    set_setting(pool, "payment_instructions", &serde_json::Value::String(cfg.instructions.trim().to_string())).await?;
+    set_setting(pool, "payment_whatsapp", &serde_json::Value::String(cfg.whatsapp.trim().to_string())).await?;
+    Ok(())
+}
+
+pub async fn create_manual_payment(
+    pool: &SqlitePool,
+    user_id: &str,
+    amount_rm: &str,
+    reference: &str,
+) -> AppResult<crate::model::ManualPaymentRequest> {
+    let id = new_id();
+    let ts = now_iso();
+    sqlx::query(
+        "INSERT INTO manual_payments (id, user_id, amount_rm, reference, status, created_at)
+         VALUES (?, ?, ?, ?, 'pending', ?)",
+    )
+    .bind(&id)
+    .bind(user_id)
+    .bind(amount_rm.trim())
+    .bind(reference.trim())
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+
+    let email = find_user_by_id(pool, user_id)
+        .await?
+        .map(|u| u.email)
+        .unwrap_or_default();
+
+    Ok(crate::model::ManualPaymentRequest {
+        id,
+        user_id: user_id.to_string(),
+        user_email: email,
+        amount_rm: amount_rm.trim().to_string(),
+        reference: reference.trim().to_string(),
+        status: "pending".to_string(),
+        admin_note: None,
+        created_at: ts,
+        reviewed_at: None,
+    })
+}
+
+pub async fn list_user_manual_payments(
+    pool: &SqlitePool,
+    user_id: &str,
+) -> AppResult<Vec<crate::model::ManualPaymentRequest>> {
+    let rows = sqlx::query(
+        "SELECT mp.id, mp.user_id, COALESCE(u.email, '') AS user_email, mp.amount_rm, mp.reference,
+                mp.status, mp.admin_note, mp.created_at, mp.reviewed_at
+         FROM manual_payments mp
+         LEFT JOIN users u ON u.id = mp.user_id
+         WHERE mp.user_id = ?
+         ORDER BY mp.created_at DESC
+         LIMIT 20",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| crate::model::ManualPaymentRequest {
+            id: r.get("id"),
+            user_id: r.get("user_id"),
+            user_email: r.get("user_email"),
+            amount_rm: r.get("amount_rm"),
+            reference: r.get("reference"),
+            status: r.get("status"),
+            admin_note: r.get("admin_note"),
+            created_at: r.get("created_at"),
+            reviewed_at: r.get("reviewed_at"),
+        })
+        .collect())
+}
+
+pub async fn list_admin_manual_payments(
+    pool: &SqlitePool,
+) -> AppResult<Vec<crate::model::ManualPaymentRequest>> {
+    let rows = sqlx::query(
+        "SELECT mp.id, mp.user_id, COALESCE(u.email, '') AS user_email, mp.amount_rm, mp.reference,
+                mp.status, mp.admin_note, mp.created_at, mp.reviewed_at
+         FROM manual_payments mp
+         LEFT JOIN users u ON u.id = mp.user_id
+         ORDER BY CASE WHEN mp.status = 'pending' THEN 0 ELSE 1 END, mp.created_at DESC
+         LIMIT 100",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| crate::model::ManualPaymentRequest {
+            id: r.get("id"),
+            user_id: r.get("user_id"),
+            user_email: r.get("user_email"),
+            amount_rm: r.get("amount_rm"),
+            reference: r.get("reference"),
+            status: r.get("status"),
+            admin_note: r.get("admin_note"),
+            created_at: r.get("created_at"),
+            reviewed_at: r.get("reviewed_at"),
+        })
+        .collect())
+}
+
+pub async fn review_manual_payment(
+    pool: &SqlitePool,
+    payment_id: &str,
+    approve: bool,
+    admin_note: Option<&str>,
+) -> AppResult<Option<crate::model::ManualPaymentRequest>> {
+    let existing = sqlx::query(
+        "SELECT id, user_id, amount_rm, reference, status, created_at
+         FROM manual_payments WHERE id = ?",
+    )
+    .bind(payment_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = existing else {
+        return Ok(None);
+    };
+    let user_id: String = row.get("user_id");
+    let now = now_iso();
+    let new_status = if approve { "approved" } else { "rejected" };
+
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE manual_payments
+         SET status = ?, admin_note = ?, reviewed_at = ?
+         WHERE id = ?",
+    )
+    .bind(new_status)
+    .bind(admin_note.map(str::trim).filter(|s| !s.is_empty()))
+    .bind(&now)
+    .bind(payment_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if approve {
+        let period_end = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+        sqlx::query(
+            "UPDATE users
+             SET subscription_status = 'active', current_period_end = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(&period_end)
+        .bind(&now)
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    let email = find_user_by_id(pool, &user_id)
+        .await?
+        .map(|u| u.email)
+        .unwrap_or_default();
+
+    Ok(Some(crate::model::ManualPaymentRequest {
+        id: row.get("id"),
+        user_id,
+        user_email: email,
+        amount_rm: row.get("amount_rm"),
+        reference: row.get("reference"),
+        status: new_status.to_string(),
+        admin_note: admin_note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        created_at: row.get("created_at"),
+        reviewed_at: Some(now),
+    }))
+}
+
 pub async fn list_user_plan_summaries(
     pool: &SqlitePool,
     user_id: &str,

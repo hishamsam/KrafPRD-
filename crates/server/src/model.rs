@@ -532,3 +532,27 @@ pub struct AdminAnalytics {
     pub total_plans: i64,
     pub total_prds_generated: i64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualPaymentConfig {
+    pub price_rm: String,
+    pub qr_image_url: String,
+    pub account_name: String,
+    pub instructions: String,
+    pub whatsapp: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualPaymentRequest {
+    pub id: String,
+    pub user_id: String,
+    pub user_email: String,
+    pub amount_rm: String,
+    pub reference: String,
+    pub status: String,
+    pub admin_note: Option<String>,
+    pub created_at: String,
+    pub reviewed_at: Option<String>,
+}

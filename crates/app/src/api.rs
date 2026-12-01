@@ -125,18 +125,45 @@ pub async fn update_admin_user_tier(
     Ok(res.user)
 }
 
-pub async fn get_admin_settings() -> Result<i64, String> {
-    let res: AdminSettingsResponse = get("/admin/settings").await?;
-    Ok(res.free_prd_limit)
+pub async fn get_admin_settings() -> Result<AdminSettingsResponse, String> {
+    get("/admin/settings").await
 }
 
-pub async fn update_admin_free_prd_limit(limit: i64) -> Result<i64, String> {
-    let res: AdminSettingsResponse = put(
-        "/admin/settings",
-        &serde_json::json!({ "freePrdLimit": limit }),
+pub async fn update_admin_settings(
+    limit: i64,
+    manual_payment: Option<&ManualPaymentConfig>,
+) -> Result<AdminSettingsResponse, String> {
+    let body = match manual_payment {
+        Some(mp) => serde_json::json!({ "freePrdLimit": limit, "manualPayment": mp }),
+        None => serde_json::json!({ "freePrdLimit": limit }),
+    };
+    put("/admin/settings", &body).await
+}
+
+pub async fn submit_manual_payment(reference: &str) -> Result<ManualPaymentRequest, String> {
+    let res: ManualPaymentActionResponse = post(
+        "/billing/manual-request",
+        &serde_json::json!({ "reference": reference }),
     )
     .await?;
-    Ok(res.free_prd_limit)
+    Ok(res.payment)
+}
+
+pub async fn list_admin_payments() -> Result<Vec<ManualPaymentRequest>, String> {
+    let res: AdminPaymentsResponse = get("/admin/payments").await?;
+    Ok(res.payments)
+}
+
+pub async fn approve_admin_payment(id: &str) -> Result<ManualPaymentRequest, String> {
+    let res: ManualPaymentActionResponse =
+        post(&format!("/admin/payments/{id}/approve"), &serde_json::json!({})).await?;
+    Ok(res.payment)
+}
+
+pub async fn reject_admin_payment(id: &str) -> Result<ManualPaymentRequest, String> {
+    let res: ManualPaymentActionResponse =
+        post(&format!("/admin/payments/{id}/reject"), &serde_json::json!({})).await?;
+    Ok(res.payment)
 }
 
 pub async fn create_subscription_checkout() -> Result<String, String> {

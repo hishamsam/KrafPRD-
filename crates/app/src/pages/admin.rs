@@ -1,11 +1,11 @@
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{prelude::Closure, JsCast};
 
 use crate::components::{ErrorAlert, Spinner, TopBar};
 use crate::i18n::{strings, sub_status_label, tier_label};
 use crate::icons::Icon;
 use crate::store::use_store;
-use crate::types::{AdminAnalytics, AdminUserSummary};
+use crate::types::{AdminAnalytics, AdminUserSummary, ManualPaymentConfig, ManualPaymentRequest};
 
 #[component]
 pub fn AdminPage() -> impl IntoView {
@@ -14,11 +14,18 @@ pub fn AdminPage() -> impl IntoView {
 
     let analytics: RwSignal<Option<AdminAnalytics>> = RwSignal::new(None);
     let users: RwSignal<Vec<AdminUserSummary>> = RwSignal::new(Vec::new());
+    let payments: RwSignal<Vec<ManualPaymentRequest>> = RwSignal::new(Vec::new());
     let limit_input = RwSignal::new("2".to_string());
+    let price_rm = RwSignal::new("12".to_string());
+    let qr_url = RwSignal::new(String::new());
+    let account_name = RwSignal::new(String::new());
+    let instructions = RwSignal::new(String::new());
+    let whatsapp = RwSignal::new(String::new());
     let search_query = RwSignal::new(String::new());
     let loading = RwSignal::new(false);
     let saving_limit = RwSignal::new(false);
     let busy_user: RwSignal<Option<String>> = RwSignal::new(None);
+    let busy_payment: RwSignal<Option<String>> = RwSignal::new(None);
     let error: RwSignal<Option<String>> = RwSignal::new(None);
 
     let load_all = move |q: String| {
@@ -28,12 +35,23 @@ pub fn AdminPage() -> impl IntoView {
             let a_res = crate::api::get_admin_analytics().await;
             let u_res = crate::api::list_admin_users(&q).await;
             let s_res = crate::api::get_admin_settings().await;
+            let p_res = crate::api::list_admin_payments().await;
 
             match (a_res, u_res, s_res) {
-                (Ok(a), Ok(u), Ok(limit)) => {
+                (Ok(a), Ok(u), Ok(settings)) => {
                     analytics.set(Some(a));
                     users.set(u);
-                    limit_input.set(limit.to_string());
+                    limit_input.set(settings.free_prd_limit.to_string());
+                    if let Some(mp) = settings.manual_payment {
+                        price_rm.set(mp.price_rm);
+                        qr_url.set(mp.qr_image_url);
+                        account_name.set(mp.account_name);
+                        instructions.set(mp.instructions);
+                        whatsapp.set(mp.whatsapp);
+                    }
+                    if let Ok(p) = p_res {
+                        payments.set(p);
+                    }
                     error.set(None);
                 }
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
@@ -52,6 +70,7 @@ pub fn AdminPage() -> impl IntoView {
         if !is_admin {
             analytics.set(None);
             users.set(Vec::new());
+            payments.set(Vec::new());
             loading.set(false);
             return;
         }
@@ -78,16 +97,93 @@ pub fn AdminPage() -> impl IntoView {
         if parsed < 0 {
             return;
         }
+        let mp = ManualPaymentConfig {
+            price_rm: price_rm.get_untracked(),
+            qr_image_url: qr_url.get_untracked(),
+            account_name: account_name.get_untracked(),
+            instructions: instructions.get_untracked(),
+            whatsapp: whatsapp.get_untracked(),
+        };
         saving_limit.set(true);
         leptos::task::spawn_local(async move {
-            match crate::api::update_admin_free_prd_limit(parsed).await {
+            match crate::api::update_admin_settings(parsed, Some(&mp)).await {
                 Ok(saved) => {
-                    limit_input.set(saved.to_string());
-                    store.notify(strings(lang.get_untracked()).admin_limit_saved);
+                    limit_input.set(saved.free_prd_limit.to_string());
+                    if let Some(saved_mp) = saved.manual_payment {
+                        price_rm.set(saved_mp.price_rm);
+                        qr_url.set(saved_mp.qr_image_url);
+                        account_name.set(saved_mp.account_name);
+                        instructions.set(saved_mp.instructions);
+                        whatsapp.set(saved_mp.whatsapp);
+                    }
+                    store.notify(strings(lang.get_untracked()).qr_settings_saved);
                 }
                 Err(e) => store.notify(e),
             }
             saving_limit.set(false);
+        });
+    };
+
+    let on_qr_file = move |ev: web_sys::Event| {
+        let Some(input) = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(files) = input.files() else { return };
+        let Some(file) = files.get(0) else { return };
+        let Ok(reader) = web_sys::FileReader::new() else {
+            return;
+        };
+        let reader_clone = reader.clone();
+        let onload = Closure::<dyn FnMut()>::new(move || {
+            if let Ok(result) = reader_clone.result() {
+                if let Some(data_url) = result.as_string() {
+                    qr_url.set(data_url);
+                }
+            }
+        });
+        reader.set_onload(Some(onload.as_ref().unchecked_ref()));
+        onload.forget();
+        let _ = reader.read_as_data_url(&file);
+    };
+
+    let review_payment = move |payment_id: String, approve: bool| {
+        if busy_payment.get_untracked().is_some() {
+            return;
+        }
+        busy_payment.set(Some(payment_id.clone()));
+        let q = search_query.get_untracked();
+        leptos::task::spawn_local(async move {
+            let res = if approve {
+                crate::api::approve_admin_payment(&payment_id).await
+            } else {
+                crate::api::reject_admin_payment(&payment_id).await
+            };
+            match res {
+                Ok(updated) => {
+                    payments.update(|list| {
+                        if let Some(slot) = list.iter_mut().find(|p| p.id == updated.id) {
+                            *slot = updated;
+                        }
+                    });
+                    if let Ok(a) = crate::api::get_admin_analytics().await {
+                        analytics.set(Some(a));
+                    }
+                    if let Ok(u) = crate::api::list_admin_users(&q).await {
+                        users.set(u);
+                    }
+                    let msg = if approve {
+                        strings(lang.get_untracked()).admin_payment_approved
+                    } else {
+                        strings(lang.get_untracked()).admin_payment_rejected
+                    };
+                    store.notify(msg);
+                }
+                Err(e) => store.notify(e),
+            }
+            busy_payment.set(None);
         });
     };
 
@@ -182,6 +278,10 @@ pub fn AdminPage() -> impl IntoView {
                                         <a class="admin-nav-item active" href="#admin-overview">
                                             <Icon name="board" size=15/>
                                             <span>{move || strings(lang.get()).admin_analytics_title}</span>
+                                        </a>
+                                        <a class="admin-nav-item" href="#admin-payments">
+                                            <Icon name="check" size=15/>
+                                            <span>{move || strings(lang.get()).admin_payments_title}</span>
                                         </a>
                                         <a class="admin-nav-item" href="#admin-users">
                                             <Icon name="list" size=15/>
@@ -292,7 +392,7 @@ pub fn AdminPage() -> impl IntoView {
 
                                                     <section class="dashboard-card admin-settings-card" id="admin-settings">
                                                         <h2>{move || strings(lang.get()).admin_settings_title}</h2>
-                                                        <form class="admin-inline-form" on:submit=on_save_limit>
+                                                        <form class="admin-inline-form admin-settings-form" on:submit=on_save_limit>
                                                             <label class="admin-field">
                                                                 <span class="muted small">{move || strings(lang.get()).admin_free_limit_label}</span>
                                                                 <input
@@ -308,12 +408,94 @@ pub fn AdminPage() -> impl IntoView {
                                                                     }
                                                                 />
                                                             </label>
+                                                            <label class="admin-field">
+                                                                <span class="muted small">{move || strings(lang.get()).qr_price_label}</span>
+                                                                <input
+                                                                    type="text"
+                                                                    class="admin-input"
+                                                                    prop:value=move || price_rm.get()
+                                                                    on:input=move |ev| {
+                                                                        if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                                                            price_rm.set(el.value());
+                                                                        }
+                                                                    }
+                                                                />
+                                                            </label>
+                                                            <label class="admin-field admin-field-full">
+                                                                <span class="muted small">{move || strings(lang.get()).qr_account_label}</span>
+                                                                <input
+                                                                    type="text"
+                                                                    class="admin-input"
+                                                                    prop:value=move || account_name.get()
+                                                                    on:input=move |ev| {
+                                                                        if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                                                            account_name.set(el.value());
+                                                                        }
+                                                                    }
+                                                                />
+                                                            </label>
+                                                            <label class="admin-field admin-field-full">
+                                                                <span class="muted small">{move || strings(lang.get()).qr_upload_label}</span>
+                                                                <input
+                                                                    type="file"
+                                                                    accept="image/*"
+                                                                    class="admin-input"
+                                                                    on:change=on_qr_file
+                                                                />
+                                                            </label>
+                                                            <label class="admin-field admin-field-full">
+                                                                <span class="muted small">{move || strings(lang.get()).qr_url_label}</span>
+                                                                <input
+                                                                    type="text"
+                                                                    class="admin-input"
+                                                                    prop:value=move || qr_url.get()
+                                                                    on:input=move |ev| {
+                                                                        if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                                                            qr_url.set(el.value());
+                                                                        }
+                                                                    }
+                                                                />
+                                                            </label>
+                                                            {move || {
+                                                                let src = qr_url.get();
+                                                                (!src.trim().is_empty()).then(|| view! {
+                                                                    <div class="admin-qr-preview">
+                                                                        <img class="qr-preview-img" src=src alt="QR Preview"/>
+                                                                    </div>
+                                                                })
+                                                            }}
+                                                            <label class="admin-field admin-field-full">
+                                                                <span class="muted small">{move || strings(lang.get()).qr_instructions_label}</span>
+                                                                <input
+                                                                    type="text"
+                                                                    class="admin-input"
+                                                                    prop:value=move || instructions.get()
+                                                                    on:input=move |ev| {
+                                                                        if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                                                            instructions.set(el.value());
+                                                                        }
+                                                                    }
+                                                                />
+                                                            </label>
+                                                            <label class="admin-field admin-field-full">
+                                                                <span class="muted small">{move || strings(lang.get()).qr_whatsapp_label}</span>
+                                                                <input
+                                                                    type="text"
+                                                                    class="admin-input"
+                                                                    prop:value=move || whatsapp.get()
+                                                                    on:input=move |ev| {
+                                                                        if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                                                            whatsapp.set(el.value());
+                                                                        }
+                                                                    }
+                                                                />
+                                                            </label>
                                                             <button
                                                                 type="submit"
                                                                 class="btn primary sm"
                                                                 disabled=move || saving_limit.get()
                                                             >
-                                                                {move || strings(lang.get()).admin_save_limit}
+                                                                {move || strings(lang.get()).qr_save_settings}
                                                             </button>
                                                         </form>
                                                     </section>
@@ -321,6 +503,90 @@ pub fn AdminPage() -> impl IntoView {
                                             </>
                                         }
                                     })}
+
+                                    <section class="dashboard-card admin-users-card" id="admin-payments">
+                                        <div class="dash-plans-head">
+                                            <h2>{move || strings(lang.get()).admin_payments_title}</h2>
+                                            <span class="dash-count-pill tabular">{move || payments.get().len()}</span>
+                                        </div>
+                                        {move || {
+                                            let list = payments.get();
+                                            if list.is_empty() {
+                                                view! {
+                                                    <p class="muted">{move || strings(lang.get()).admin_payments_empty}</p>
+                                                }.into_any()
+                                            } else {
+                                                view! {
+                                                    <div class="admin-table-wrap">
+                                                        <table class="admin-table">
+                                                            <thead>
+                                                                <tr>
+                                                                    <th>{move || strings(lang.get()).admin_col_email}</th>
+                                                                    <th>{move || strings(lang.get()).admin_col_amount}</th>
+                                                                    <th>{move || strings(lang.get()).admin_col_ref}</th>
+                                                                    <th>{move || strings(lang.get()).admin_col_status}</th>
+                                                                    <th>{move || strings(lang.get()).admin_col_actions}</th>
+                                                                </tr>
+                                                            </thead>
+                                                            <tbody>
+                                                                {list.into_iter().map(|p| {
+                                                                    let pid = p.id.clone();
+                                                                    let pid_approve = pid.clone();
+                                                                    let pid_reject = pid.clone();
+                                                                    let pid_reject_dis = pid.clone();
+                                                                    let st = p.status.clone();
+                                                                    let is_pending = st == "pending";
+                                                                    let st_class = match st.as_str() {
+                                                                        "approved" => "qr-status-pill approved",
+                                                                        "rejected" => "qr-status-pill rejected",
+                                                                        _ => "qr-status-pill pending",
+                                                                    };
+                                                                    view! {
+                                                                        <tr>
+                                                                            <td>{p.user_email}</td>
+                                                                            <td class="tabular">"RM " {p.amount_rm}</td>
+                                                                            <td><code>{p.reference}</code></td>
+                                                                            <td>
+                                                                                <span class=st_class>
+                                                                                    {move || match st.as_str() {
+                                                                                        "approved" => strings(lang.get()).qr_status_approved,
+                                                                                        "rejected" => strings(lang.get()).qr_status_rejected,
+                                                                                        _ => strings(lang.get()).qr_status_pending,
+                                                                                    }}
+                                                                                </span>
+                                                                            </td>
+                                                                            <td>
+                                                                                {is_pending.then(|| view! {
+                                                                                    <div class="admin-payment-actions">
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            class="btn primary sm"
+                                                                                            disabled=move || busy_payment.get().as_deref() == Some(&pid)
+                                                                                            on:click=move |_| review_payment(pid_approve.clone(), true)
+                                                                                        >
+                                                                                            {move || strings(lang.get()).admin_approve_btn}
+                                                                                        </button>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            class="btn ghost sm"
+                                                                                            disabled=move || busy_payment.get().as_deref() == Some(&pid_reject_dis)
+                                                                                            on:click=move |_| review_payment(pid_reject.clone(), false)
+                                                                                        >
+                                                                                            {move || strings(lang.get()).admin_reject_btn}
+                                                                                        </button>
+                                                                                    </div>
+                                                                                })}
+                                                                            </td>
+                                                                        </tr>
+                                                                    }
+                                                                }).collect_view()}
+                                                            </tbody>
+                                                        </table>
+                                                    </div>
+                                                }.into_any()
+                                            }
+                                        }}
+                                    </section>
 
                                     <section class="dashboard-card admin-users-card" id="admin-users">
                                     <div class="dash-card-head">

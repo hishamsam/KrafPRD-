@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
+use wasm_bindgen::JsCast;
 
 use crate::components::{start_subscription_checkout, status_label, ErrorAlert, Spinner, TopBar};
 use crate::i18n::{fill, strings, sub_status_label, tier_label};
@@ -21,6 +22,8 @@ pub fn DashboardPage() -> impl IntoView {
     let loading = RwSignal::new(false);
     let error: RwSignal<Option<String>> = RwSignal::new(None);
     let billing_busy = RwSignal::new(false);
+    let payment_ref = RwSignal::new(String::new());
+    let payment_busy = RwSignal::new(false);
 
     Effect::new(move |_| {
         let checkout = query.get().get("checkout");
@@ -75,6 +78,31 @@ pub fn DashboardPage() -> impl IntoView {
                 Err(e) => store.notify(e),
             }
             billing_busy.set(false);
+        });
+    };
+
+    let submit_manual_qr = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        if payment_busy.get_untracked() {
+            return;
+        }
+        let ref_val = payment_ref.get_untracked().trim().to_string();
+        if ref_val.is_empty() {
+            return;
+        }
+        payment_busy.set(true);
+        leptos::task::spawn_local(async move {
+            match crate::api::submit_manual_payment(&ref_val).await {
+                Ok(_) => {
+                    payment_ref.set(String::new());
+                    store.notify(strings(lang.get_untracked()).qr_submitted_ok);
+                    if let Ok(fresh) = crate::api::get_dashboard().await {
+                        data.set(Some(fresh));
+                    }
+                }
+                Err(e) => store.notify(e),
+            }
+            payment_busy.set(false);
         });
     };
 
@@ -138,6 +166,8 @@ pub fn DashboardPage() -> impl IntoView {
                     let quota_full = !is_premium && remaining == 0;
                     let payments_enabled = d.payments_enabled;
                     let has_customer = d.has_stripe_customer;
+                    let manual_cfg = d.manual_payment_config.clone().unwrap_or_default();
+                    let payment_requests = d.payment_requests.clone();
                     let plans = d.plans.clone();
                     let plan_count = plans.len();
 
@@ -198,14 +228,81 @@ pub fn DashboardPage() -> impl IntoView {
                                 </div>
 
                                 <div class="dash-billing-actions">
-                                    {(!is_premium).then(|| view! {
-                                        <div class="dash-upgrade-box">
-                                            <p class="muted small">{move || strings(lang.get()).dash_upgrade_note}</p>
-                                            {if payments_enabled {
-                                                view! {
+                                    {(!is_premium).then(|| {
+                                        let price = if manual_cfg.price_rm.trim().is_empty() {
+                                            "12".to_string()
+                                        } else {
+                                            manual_cfg.price_rm.clone()
+                                        };
+                                        let qr_url = manual_cfg.qr_image_url.clone();
+                                        let acct_name = manual_cfg.account_name.clone();
+                                        let instr = manual_cfg.instructions.clone();
+                                        let wa = manual_cfg.whatsapp.clone();
+                                        view! {
+                                            <div class="dash-upgrade-box">
+                                                <div class="qr-box-head">
+                                                    <strong>{move || strings(lang.get()).qr_pay_title}</strong>
+                                                    <span class="tier-badge premium tabular">
+                                                        "RM " {price} " / " {move || lang.get().pick("bulan", "mo")}
+                                                    </span>
+                                                </div>
+                                                <p class="muted small">{move || strings(lang.get()).dash_upgrade_note}</p>
+
+                                                {if !qr_url.trim().is_empty() {
+                                                    view! {
+                                                        <div class="qr-preview-wrap">
+                                                            <img class="qr-preview-img" src=qr_url alt="QR Payment"/>
+                                                            {(!acct_name.trim().is_empty()).then(|| view! {
+                                                                <span class="small muted"><strong>{acct_name}</strong></span>
+                                                            })}
+                                                        </div>
+                                                    }.into_any()
+                                                } else {
+                                                    view! {
+                                                        <p class="muted small">{move || strings(lang.get()).qr_not_configured}</p>
+                                                    }.into_any()
+                                                }}
+
+                                                {(!instr.trim().is_empty()).then(|| view! {
+                                                    <p class="small">{instr}</p>
+                                                })}
+
+                                                {(!wa.trim().is_empty()).then(|| view! {
+                                                    <p class="small muted">"WhatsApp: " <strong>{wa}</strong></p>
+                                                })}
+
+                                                <form class="qr-submit-form" on:submit=submit_manual_qr>
+                                                    <label class="field">
+                                                        <span>{move || strings(lang.get()).qr_ref_label}</span>
+                                                        <input
+                                                            type="text"
+                                                            required=true
+                                                            placeholder=move || strings(lang.get()).qr_ref_placeholder
+                                                            prop:value=move || payment_ref.get()
+                                                            on:input=move |ev| {
+                                                                if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                                                    payment_ref.set(el.value());
+                                                                }
+                                                            }
+                                                        />
+                                                    </label>
+                                                    <button
+                                                        type="submit"
+                                                        class="btn primary"
+                                                        disabled=move || payment_busy.get()
+                                                    >
+                                                        {move || if payment_busy.get() {
+                                                            strings(lang.get()).common_loading
+                                                        } else {
+                                                            strings(lang.get()).qr_submit_btn
+                                                        }}
+                                                    </button>
+                                                </form>
+
+                                                {payments_enabled.then(|| view! {
                                                     <button
                                                         type="button"
-                                                        class="btn primary"
+                                                        class="btn ghost sm"
                                                         disabled=move || billing_busy.get()
                                                         on:click=start_subscribe
                                                     >
@@ -216,12 +313,40 @@ pub fn DashboardPage() -> impl IntoView {
                                                             strings(lang.get()).dash_upgrade_cta
                                                         }}
                                                     </button>
-                                                }.into_any()
-                                            } else {
-                                                view! {
-                                                    <span class="muted small">{move || strings(lang.get()).dash_billing_disabled}</span>
-                                                }.into_any()
-                                            }}
+                                                })}
+                                            </div>
+                                        }
+                                    })}
+
+                                    {(!payment_requests.is_empty()).then(|| view! {
+                                        <div class="qr-history-box">
+                                            <span class="muted small"><strong>{move || strings(lang.get()).qr_history_title}</strong></span>
+                                            <ul class="qr-history-list">
+                                                {payment_requests.into_iter().map(|req| {
+                                                    let st = req.status.clone();
+                                                    let st_class = match st.as_str() {
+                                                        "approved" => "qr-status-pill approved",
+                                                        "rejected" => "qr-status-pill rejected",
+                                                        _ => "qr-status-pill pending",
+                                                    };
+                                                    let date_short = format_date_short(&req.created_at);
+                                                    view! {
+                                                        <li class="qr-history-item">
+                                                            <div>
+                                                                <strong class="tabular">"RM " {req.amount_rm}</strong>
+                                                                <span class="muted small">" · " {req.reference} " · " {date_short}</span>
+                                                            </div>
+                                                            <span class=st_class>
+                                                                {move || match st.as_str() {
+                                                                    "approved" => strings(lang.get()).qr_status_approved,
+                                                                    "rejected" => strings(lang.get()).qr_status_rejected,
+                                                                    _ => strings(lang.get()).qr_status_pending,
+                                                                }}
+                                                            </span>
+                                                        </li>
+                                                    }
+                                                }).collect_view()}
+                                            </ul>
                                         </div>
                                     })}
 

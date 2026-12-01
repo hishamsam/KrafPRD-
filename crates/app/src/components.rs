@@ -834,7 +834,15 @@ pub fn start_subscription_checkout(store: crate::store::AppStore, busy: RwSignal
                     let _ = w.location().set_href(&url);
                 }
             }
-            Err(err) => store.notify(err),
+            Err(err) => {
+                if err.contains("Stripe") || err.contains("not configured") || err.contains("dikonfigurasi") {
+                    if let Some(w) = web_sys::window() {
+                        let _ = w.location().set_href("/dashboard");
+                    }
+                } else {
+                    store.notify(err);
+                }
+            }
         }
         busy.set(false);
     });

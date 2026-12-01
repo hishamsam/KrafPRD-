@@ -150,6 +150,36 @@ pub struct DashboardPlanSummary {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualPaymentConfig {
+    #[serde(default)]
+    pub price_rm: String,
+    #[serde(default)]
+    pub qr_image_url: String,
+    #[serde(default)]
+    pub account_name: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub whatsapp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualPaymentRequest {
+    pub id: String,
+    pub user_id: String,
+    #[serde(default)]
+    pub user_email: String,
+    pub amount_rm: String,
+    pub reference: String,
+    pub status: String,
+    pub admin_note: Option<String>,
+    pub created_at: String,
+    pub reviewed_at: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardData {
@@ -161,6 +191,10 @@ pub struct DashboardData {
     pub remaining_free_prds: Option<i64>,
     pub payments_enabled: bool,
     pub has_stripe_customer: bool,
+    #[serde(default)]
+    pub manual_payment_config: Option<ManualPaymentConfig>,
+    #[serde(default)]
+    pub payment_requests: Vec<ManualPaymentRequest>,
     pub plans: Vec<DashboardPlanSummary>,
 }
 
@@ -205,6 +239,20 @@ pub struct AdminUpdateUserResponse {
 #[serde(rename_all = "camelCase")]
 pub struct AdminSettingsResponse {
     pub free_prd_limit: i64,
+    #[serde(default)]
+    pub manual_payment: Option<ManualPaymentConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminPaymentsResponse {
+    pub payments: Vec<ManualPaymentRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualPaymentActionResponse {
+    pub payment: ManualPaymentRequest,
 }
 
 impl ByomConfig {

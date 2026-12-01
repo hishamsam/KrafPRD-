@@ -28,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/billing/status", get(status))
         .route("/billing/subscribe", post(subscribe))
         .route("/billing/portal", post(portal))
+        .route("/billing/manual-request", post(manual_request))
         .route("/plan/{id}/purchase-link", post(create_session))
         // Raw bytes: the signature covers the exact body Stripe sent.
         .route("/billing/webhook", post(webhook))
@@ -77,6 +78,26 @@ async fn portal(
     Ok(Json(json!({ "url": url })))
 }
 
+async fn manual_request(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let reference = body
+        .get("reference")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if reference.len() < 3 {
+        return Err(AppError::bad_request(
+            "Sila masukkan nombor rujukan transaksi yang sah (minimum 3 aksara). / Please enter a valid transaction reference (at least 3 characters).",
+        ));
+    }
+    let cfg = db::get_manual_payment_config(&state.pool).await?;
+    let req = db::create_manual_payment(&state.pool, &user.id, &cfg.price_rm, reference).await?;
+    Ok(Json(json!({ "payment": req })))
+}
+
 async fn dashboard(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
@@ -94,6 +115,8 @@ async fn dashboard(
         .as_deref()
         .is_some_and(|s| !s.is_empty());
     let plans = db::list_user_plan_summaries(&state.pool, &user.id).await?;
+    let manual_payment_config = db::get_manual_payment_config(&state.pool).await?;
+    let payment_requests = db::list_user_manual_payments(&state.pool, &user.id).await?;
 
     Ok(Json(json!({
         "user": PublicUser::from(user.clone()),
@@ -104,6 +127,8 @@ async fn dashboard(
         "remainingFreePrds": remaining_free_prds,
         "paymentsEnabled": state.config.billing.subscription_enabled(),
         "hasStripeCustomer": has_stripe_customer,
+        "manualPaymentConfig": manual_payment_config,
+        "paymentRequests": payment_requests,
         "plans": plans,
     })))
 }
