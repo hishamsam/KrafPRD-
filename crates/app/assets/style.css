@@ -409,9 +409,18 @@ code, pre, .mono-input { font-family: var(--mono); }
   justify-content: center;
 }
 
+.auth-tabs .btn.ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
 .auth-form {
   display: grid;
   gap: 14px;
+}
+
+.auth-form .modal-actions {
+  margin-top: 4px;
 }
 
 .auth-account-box {
@@ -1626,14 +1635,26 @@ code, pre, .mono-input { font-family: var(--mono); }
 
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 0.82rem; font-weight: 600; color: var(--text-muted); position: relative; }
 
-.field select {
-  border: 1px solid var(--line);
+.field select,
+.field input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 40px;
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
   background: var(--bg);
   color: var(--text);
-  padding: 9px 11px;
+  padding: 9px 12px;
   font-family: inherit;
   font-size: 0.9rem;
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+
+.field input:focus,
+.field select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .combobox { position: relative; }
