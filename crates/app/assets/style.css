@@ -363,6 +363,43 @@ code, pre, .mono-input { font-family: var(--mono); }
 
 .byom-pill .dot.ok { background: var(--ok); }
 
+.auth-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 600;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.auth-pill:hover { border-color: var(--accent); background: var(--bg-sunken); }
+
+.auth-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.auth-account-box {
+  display: grid;
+  gap: 6px;
+}
+
+.auth-account-email {
+  margin: 0;
+  word-break: break-all;
+}
+
 .lang-switch {
   display: inline-flex;
   border: 1px solid var(--line);

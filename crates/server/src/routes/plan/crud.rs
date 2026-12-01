@@ -1,17 +1,20 @@
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
 
+use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::db::{self, PlanPatch};
 use crate::error::{AppError, AppResult};
 use crate::llm::{self, ByomConfig};
 use crate::model::PlanSummary;
 use crate::routes::AppState;
 
-use super::{full_plan, require_plan, PLAN_NOT_FOUND};
+use super::{check_plan_access, full_plan, require_plan, PLAN_NOT_FOUND};
 
 pub(super) async fn create_plan(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let byom: Option<ByomConfig> = body
@@ -26,12 +29,13 @@ pub(super) async fn create_plan(
         db::set_setting(&state.pool, "active_llm", &meta).await?;
     }
 
-    let plan = db::create_plan(
+    let plan = db::create_plan_for_user(
         &state.pool,
         body.get("idea").and_then(Value::as_str).unwrap_or(""),
         body.get("language").and_then(Value::as_str).unwrap_or("ms"),
         Some(&resolved.provider),
         Some(&resolved.model),
+        user.as_ref().map(|u| u.id.as_str()),
     )
     .await?;
 
@@ -50,8 +54,11 @@ pub(super) async fn create_plan(
     Ok(Json(json!({ "planId": plan.id })))
 }
 
-pub(super) async fn list_plans(State(state): State<AppState>) -> AppResult<Json<Value>> {
-    let plans = db::list_plans(&state.pool).await?;
+pub(super) async fn list_plans(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+) -> AppResult<Json<Value>> {
+    let plans = db::list_plans_for_user(&state.pool, user.as_ref().map(|u| u.id.as_str())).await?;
     let summaries: Vec<PlanSummary> = plans
         .into_iter()
         .map(|p| PlanSummary {
@@ -74,19 +81,24 @@ pub(super) async fn list_plans(State(state): State<AppState>) -> AppResult<Json<
 
 pub(super) async fn get_plan(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let Some(payload) = full_plan(&state, &plan_id).await? else {
         return Err(AppError::not_found(PLAN_NOT_FOUND));
     };
+    check_plan_access(&payload.plan, user.as_ref())?;
     Ok(Json(serde_json::to_value(payload)?))
 }
 
 pub(super) async fn patch_plan(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Path(plan_id): Path<String>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
+    let existing = require_plan(&state, &plan_id).await?;
+    check_plan_access(&existing, user.as_ref())?;
     let patch: PlanPatch = serde_json::from_value(body)?;
     let Some(plan) = db::update_plan(&state.pool, &plan_id, patch).await? else {
         return Err(AppError::not_found(PLAN_NOT_FOUND));
@@ -96,14 +108,16 @@ pub(super) async fn patch_plan(
 
 pub(super) async fn agent_token(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let plan = require_plan(&state, &plan_id).await?;
+    check_plan_access(&plan, user.as_ref())?;
     let paid = db::has_entitlement(&state.pool, &plan.id, "handoff").await?
         || db::has_entitlement(&state.pool, &plan.id, "both").await?;
     if !paid {
         return Err(AppError::new(
-            axum::http::StatusCode::PAYMENT_REQUIRED,
+            StatusCode::PAYMENT_REQUIRED,
             "Handoff belum dibeli / Handoff not purchased",
         )
         .with_code("PAYMENT_REQUIRED"));
@@ -114,16 +128,246 @@ pub(super) async fn agent_token(
 
 pub(super) async fn workspace(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let plan = require_plan(&state, &plan_id).await?;
+    check_plan_access(&plan, user.as_ref())?;
     Ok(Json(json!({ "workspaceId": plan.id, "workspaceName": plan.title })))
+}
+
+pub(super) async fn claim_plan(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(plan_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let plan = require_plan(&state, &plan_id).await?;
+    if let Some(owner_id) = plan.user_id.as_deref() {
+        if owner_id != user.id {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "Pelan ini sudah dimiliki oleh pengguna lain. / This plan is already owned by another user.",
+            ));
+        }
+        return Ok(Json(json!({ "ok": true, "plan": plan })));
+    }
+    let claimed = db::claim_plan(&state.pool, &plan_id, &user.id)
+        .await?
+        .ok_or_else(|| AppError::not_found(PLAN_NOT_FOUND))?;
+    Ok(Json(json!({ "ok": true, "plan": claimed })))
 }
 
 pub(super) async fn delete_plan(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    if let Some(existing) = db::get_plan(&state.pool, &plan_id).await? {
+        check_plan_access(&existing, user.as_ref())?;
+    }
     db::remove_plan(&state.pool, &plan_id).await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::header::{COOKIE, SET_COOKIE};
+    use axum::http::Request;
+    use axum::Router;
+    use tower::ServiceExt;
+
+    async fn test_app() -> (Router, AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("krafprd-plan-auth-test-{}", db::new_id()));
+        let pool = db::init_pool(&dir).await.unwrap();
+        let state = AppState::new(pool, crate::config::Config::from_env());
+        let app = Router::new()
+            .merge(crate::routes::auth::router())
+            .merge(super::super::router())
+            .with_state(state.clone());
+        (app, state, dir)
+    }
+
+    async fn register_cookie(app: &Router, email: &str) -> String {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "email": email, "password": "password123" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        resp.headers()
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn authenticated_user_owns_created_plan_and_other_users_cannot_access_it() {
+        let (app, state, dir) = test_app().await;
+        let cookie_a = register_cookie(&app, "owner@example.com").await;
+        let cookie_b = register_cookie(&app, "other@example.com").await;
+
+        // Owner creates a plan.
+        let create_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/plan/create")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie_a)
+                    .body(Body::from(
+                        json!({ "idea": "Sistem pengurusan klinik", "language": "ms" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let create_json: Value =
+            serde_json::from_slice(&to_bytes(create_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let plan_id = create_json["planId"].as_str().unwrap().to_string();
+
+        // Owner can read the plan and sees userId populated.
+        let get_a = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/plan/{plan_id}"))
+                    .header(COOKIE, &cookie_a)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_a.status(), StatusCode::OK);
+        let plan_a: Value =
+            serde_json::from_slice(&to_bytes(get_a.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert!(plan_a["plan"]["userId"].as_str().is_some());
+
+        // Another user gets 403 Forbidden and does not see the plan in /plan/list.
+        let get_b = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/plan/{plan_id}"))
+                    .header(COOKIE, &cookie_b)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_b.status(), StatusCode::FORBIDDEN);
+
+        let list_b = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/plan/list")
+                    .header(COOKIE, &cookie_b)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let list_b_json: Value =
+            serde_json::from_slice(&to_bytes(list_b.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(list_b_json["plans"].as_array().unwrap().len(), 0);
+
+        // Unauthenticated request gets 401 Unauthorized.
+        let get_anon = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/plan/{plan_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_anon.status(), StatusCode::UNAUTHORIZED);
+
+        state.pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn legacy_unowned_plan_is_readable_and_claimable() {
+        let (app, state, dir) = test_app().await;
+        let legacy = db::create_plan(&state.pool, "Legacy idea", "en", None, None)
+            .await
+            .unwrap();
+        assert!(legacy.user_id.is_none());
+
+        // Unauthenticated caller can read legacy unowned plan.
+        let anon_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/plan/{}", legacy.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(anon_get.status(), StatusCode::OK);
+
+        // Authenticated user can claim the legacy plan, after which anon access is blocked.
+        let cookie = register_cookie(&app, "claimer@example.com").await;
+        let claim_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/plan/{}/claim", legacy.id))
+                    .header(COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(claim_resp.status(), StatusCode::OK);
+        let claim_json: Value =
+            serde_json::from_slice(&to_bytes(claim_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert!(claim_json["plan"]["userId"].as_str().is_some());
+
+        let anon_after = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/plan/{}", legacy.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(anon_after.status(), StatusCode::UNAUTHORIZED);
+
+        state.pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

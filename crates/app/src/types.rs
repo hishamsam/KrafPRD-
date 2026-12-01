@@ -57,6 +57,8 @@ pub struct ByomConfig {
     pub prd_model: String,
     #[serde(default = "default_requires_key")]
     pub requires_key: bool,
+    #[serde(default)]
+    pub saved_at: Option<f64>,
 }
 
 impl Default for ByomConfig {
@@ -70,8 +72,61 @@ impl Default for ByomConfig {
             model: default_model(),
             prd_model: String::new(),
             requires_key: default_requires_key(),
+            saved_at: None,
         }
     }
+}
+
+pub const BYOM_TTL_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+
+pub fn is_byom_expired(saved_at: Option<f64>, now_ms: f64) -> bool {
+    match saved_at {
+        Some(ts) if ts.is_finite() && now_ms.is_finite() => now_ms - ts >= BYOM_TTL_MS,
+        _ => false,
+    }
+}
+
+/// Clears `api_key` and `saved_at` when a stored BYOM key is older than 24 hours.
+/// Returns `(updated_config, was_expired)`.
+pub fn clear_expired_byom(mut config: ByomConfig, now_ms: f64) -> (ByomConfig, bool) {
+    if is_byom_expired(config.saved_at, now_ms) {
+        let had_key = !config.api_key.trim().is_empty();
+        config.api_key.clear();
+        config.saved_at = None;
+        return (config, had_key);
+    }
+    (config, false)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthUser {
+    pub id: String,
+    pub email: String,
+    pub role: String,
+    #[serde(default)]
+    pub tier_override: String,
+    #[serde(default)]
+    pub subscription_status: String,
+    #[serde(default)]
+    pub current_period_end: Option<String>,
+    #[serde(default)]
+    pub prd_generations_used: i64,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthMeResponse {
+    pub authenticated: bool,
+    pub user: Option<AuthUser>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthResponse {
+    pub user: AuthUser,
 }
 
 impl ByomConfig {
@@ -539,4 +594,44 @@ pub struct JobStep {
     pub label: String,
     #[serde(default)]
     pub state: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byom_key_expires_only_after_24_hours() {
+        let now = 1_700_000_000_000.0;
+        let fresh = ByomConfig {
+            api_key: "sk-fresh".into(),
+            saved_at: Some(now - (23.0 * 3600.0 * 1000.0)),
+            ..ByomConfig::default()
+        };
+        let (fresh_out, fresh_expired) = clear_expired_byom(fresh, now);
+        assert!(!fresh_expired);
+        assert_eq!(fresh_out.api_key, "sk-fresh");
+        assert!(fresh_out.saved_at.is_some());
+
+        let stale = ByomConfig {
+            api_key: "sk-stale".into(),
+            saved_at: Some(now - BYOM_TTL_MS - 1000.0),
+            ..ByomConfig::default()
+        };
+        let (stale_out, stale_expired) = clear_expired_byom(stale, now);
+        assert!(stale_expired);
+        assert!(stale_out.api_key.is_empty());
+        assert!(stale_out.saved_at.is_none());
+        assert!(!stale_out.is_configured());
+
+        // Legacy entries without savedAt remain usable without breaking existing flows.
+        let legacy = ByomConfig {
+            api_key: "sk-legacy".into(),
+            saved_at: None,
+            ..ByomConfig::default()
+        };
+        let (legacy_out, legacy_expired) = clear_expired_byom(legacy, now);
+        assert!(!legacy_expired);
+        assert_eq!(legacy_out.api_key, "sk-legacy");
+    }
 }

@@ -257,6 +257,21 @@ define_strings! {
     err_prd_empty: "Model memulangkan dokumen PRD kosong" / "Model returned an empty PRD document",
     err_prd_continue_interrupted: "Sambungan strim PRD terganggu" / "PRD continuation interrupted",
     err_chat_stream_closed: "Sambungan strim semakan PRD terputus sebelum selesai." / "Revision stream closed before completion.",
+
+    byom_key_expired: "Kunci API BYOM anda telah tamat tempoh selepas 24 jam dan telah dipadamkan demi keselamatan. Sila masukkan semula kunci API anda." / "Your BYOM API key expired after 24 hours and was cleared for security. Please re-enter your API key.",
+
+    auth_sign_in: "Log Masuk" / "Sign In",
+    auth_register: "Daftar" / "Register",
+    auth_sign_out: "Log Keluar" / "Sign Out",
+    auth_email: "E-mel" / "Email",
+    auth_password: "Kata Laluan" / "Password",
+    auth_password_hint: "Minimum 8 aksara" / "Minimum 8 characters",
+    auth_modal_title: "Akaun KrafPRD" / "KrafPRD Account",
+    auth_modal_subtitle: "Simpan pelan dan sejarah PRD anda merentasi sesi." / "Save your plans and PRD history across sessions.",
+    auth_signed_in_as: "Log masuk sebagai" / "Signed in as",
+    auth_welcome: "Selamat datang!" / "Welcome!",
+    auth_signed_out: "Anda telah log keluar." / "You have signed out.",
+    auth_submitting: "Memproses..." / "Submitting...",
 }
 
 pub fn strings(lang: Lang) -> &'static T {

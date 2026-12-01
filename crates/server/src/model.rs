@@ -192,6 +192,8 @@ pub struct Plan {
     pub roadmap: Option<Roadmap>,
     pub model_provider: Option<String>,
     pub model_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
     pub workspace_id: Option<String>,
     pub workspace_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -249,6 +251,7 @@ pub struct PlanRow {
     pub roadmap: Option<String>,
     pub model_provider: Option<String>,
     pub model_name: Option<String>,
+    pub user_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -284,6 +287,7 @@ impl PlanRow {
             roadmap,
             model_provider: self.model_provider,
             model_name: self.model_name,
+            user_id: self.user_id,
             generated_prd: None,
             versions: None,
             created_at: self.created_at,
@@ -403,6 +407,52 @@ impl From<AttachmentRow> for Attachment {
             error: row.error,
             committed_at: Some(row.created_at),
             text: row.text,
+        }
+    }
+}
+
+/* ---------------------------------- auth --------------------------------- */
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+#[allow(dead_code)]
+pub struct UserRow {
+    pub id: String,
+    pub email: String,
+    pub password_hash: String,
+    pub role: String,
+    pub tier_override: String,
+    pub subscription_status: String,
+    pub stripe_customer_id: Option<String>,
+    pub current_period_end: Option<String>,
+    pub prd_generations_used: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicUser {
+    pub id: String,
+    pub email: String,
+    pub role: String,
+    pub tier_override: String,
+    pub subscription_status: String,
+    pub current_period_end: Option<String>,
+    pub prd_generations_used: i64,
+    pub created_at: String,
+}
+
+impl From<UserRow> for PublicUser {
+    fn from(row: UserRow) -> Self {
+        Self {
+            id: row.id,
+            email: row.email,
+            role: row.role,
+            tier_override: row.tier_override,
+            subscription_status: row.subscription_status,
+            current_period_end: row.current_period_end,
+            prd_generations_used: row.prd_generations_used,
+            created_at: row.created_at,
         }
     }
 }

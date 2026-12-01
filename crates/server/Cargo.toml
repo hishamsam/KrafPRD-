@@ -21,6 +21,8 @@ async-stream = "0.3"
 dotenvy = "0.15"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 base64 = "0.22"
+argon2 = { version = "0.5", features = ["std"] }
+sha2 = "0.10"
 
 serde.workspace = true
 serde_json.workspace = true

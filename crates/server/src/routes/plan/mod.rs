@@ -43,6 +43,7 @@ pub fn router() -> Router<AppState> {
         .route("/plan/{id}/agent-handoff", get(handoff::agent_handoff))
         .route("/plan/{id}/agent-token", post(crud::agent_token))
         .route("/plan/{id}/workspace", post(crud::workspace))
+        .route("/plan/{id}/claim", post(crud::claim_plan))
         .route("/plan/{id}/rag", get(attachments::plan_rag_status))
         .route("/plan/{id}/web-rag", post(attachments::refresh_plan_web_rag))
         .route("/plan/{id}/attachments", post(attachments::add_attachment))
@@ -73,6 +74,25 @@ pub(super) async fn require_plan(state: &AppState, plan_id: &str) -> AppResult<P
     db::get_plan(&state.pool, plan_id)
         .await?
         .ok_or_else(|| AppError::not_found(PLAN_NOT_FOUND))
+}
+
+pub(super) fn check_plan_access(
+    plan: &Plan,
+    user: Option<&crate::model::UserRow>,
+) -> AppResult<()> {
+    let Some(owner_id) = plan.user_id.as_deref() else {
+        return Ok(());
+    };
+    match user {
+        Some(u) if u.id == owner_id => Ok(()),
+        Some(_) => Err(AppError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "Anda tidak mempunyai akses kepada pelan ini. / You do not have access to this plan.",
+        )),
+        None => Err(AppError::unauthorized(
+            "Sila log masuk untuk mengakses pelan ini. / Please sign in to access this plan.",
+        )),
+    }
 }
 
 pub(super) async fn full_plan(state: &AppState, plan_id: &str) -> AppResult<Option<PlanPayload>> {

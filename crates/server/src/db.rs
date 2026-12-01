@@ -59,11 +59,15 @@ async fn ensure_plan_columns(pool: &SqlitePool) -> AppResult<()> {
     for (column, ddl) in [
         ("model_provider", "ALTER TABLE plans ADD COLUMN model_provider TEXT"),
         ("model_name", "ALTER TABLE plans ADD COLUMN model_name TEXT"),
+        ("user_id", "ALTER TABLE plans ADD COLUMN user_id TEXT"),
     ] {
         if !existing.iter().any(|c| c == column) {
             sqlx::query(ddl).execute(pool).await?;
         }
     }
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_plans_user ON plans(user_id)")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -71,11 +75,11 @@ async fn ensure_plan_columns(pool: &SqlitePool) -> AppResult<()> {
 
 const SELECT_PLAN_BY_ID: &str = "SELECT id, idea, language, title, step, status, tech_stack, extras, \
      question_answers, experience, budget, plan_type, prd_addon_reserved, paywall_seen, \
-     roadmap, model_provider, model_name, created_at, updated_at FROM plans WHERE id = ?";
+     roadmap, model_provider, model_name, user_id, created_at, updated_at FROM plans WHERE id = ?";
 
 const SELECT_PLANS: &str = "SELECT id, idea, language, title, step, status, tech_stack, extras, \
      question_answers, experience, budget, plan_type, prd_addon_reserved, paywall_seen, \
-     roadmap, model_provider, model_name, created_at, updated_at FROM plans ORDER BY updated_at DESC";
+     roadmap, model_provider, model_name, user_id, created_at, updated_at FROM plans ORDER BY updated_at DESC";
 
 pub async fn create_plan(
     pool: &SqlitePool,
@@ -84,6 +88,17 @@ pub async fn create_plan(
     model_provider: Option<&str>,
     model_name: Option<&str>,
 ) -> AppResult<Plan> {
+    create_plan_for_user(pool, idea, language, model_provider, model_name, None).await
+}
+
+pub async fn create_plan_for_user(
+    pool: &SqlitePool,
+    idea: &str,
+    language: &str,
+    model_provider: Option<&str>,
+    model_name: Option<&str>,
+    user_id: Option<&str>,
+) -> AppResult<Plan> {
     let id = new_id();
     let ts = now_iso();
     let language = if language == "en" { "en" } else { "ms" };
@@ -91,8 +106,8 @@ pub async fn create_plan(
     let tech = serde_json::to_string(&TechStack::default()).unwrap_or_else(|_| "{}".into());
 
     sqlx::query(
-        "INSERT INTO plans (id, idea, language, step, status, tech_stack, model_provider, model_name, created_at, updated_at)
-         VALUES (?, ?, ?, 1, 'draft', ?, ?, ?, ?, ?)",
+        "INSERT INTO plans (id, idea, language, step, status, tech_stack, model_provider, model_name, user_id, created_at, updated_at)
+         VALUES (?, ?, ?, 1, 'draft', ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&idea)
@@ -100,6 +115,7 @@ pub async fn create_plan(
     .bind(&tech)
     .bind(model_provider)
     .bind(model_name)
+    .bind(user_id)
     .bind(&ts)
     .bind(&ts)
     .execute(pool)
@@ -123,6 +139,52 @@ pub async fn list_plans(pool: &SqlitePool) -> AppResult<Vec<Plan>> {
         .fetch_all(pool)
         .await?;
     Ok(rows.into_iter().map(PlanRow::into_plan).collect())
+}
+
+/// Lists plans visible to the caller: owned by `user_id` plus legacy unowned
+/// plans (`user_id IS NULL`), or only unowned plans when unauthenticated.
+pub async fn list_plans_for_user(
+    pool: &SqlitePool,
+    user_id: Option<&str>,
+) -> AppResult<Vec<Plan>> {
+    let rows = match user_id {
+        Some(uid) => {
+            sqlx::query_as::<_, PlanRow>(
+                "SELECT id, idea, language, title, step, status, tech_stack, extras, \
+                 question_answers, experience, budget, plan_type, prd_addon_reserved, paywall_seen, \
+                 roadmap, model_provider, model_name, user_id, created_at, updated_at \
+                 FROM plans WHERE user_id = ? OR user_id IS NULL ORDER BY updated_at DESC",
+            )
+            .bind(uid)
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query_as::<_, PlanRow>(
+                "SELECT id, idea, language, title, step, status, tech_stack, extras, \
+                 question_answers, experience, budget, plan_type, prd_addon_reserved, paywall_seen, \
+                 roadmap, model_provider, model_name, user_id, created_at, updated_at \
+                 FROM plans WHERE user_id IS NULL ORDER BY updated_at DESC",
+            )
+            .fetch_all(pool)
+            .await?
+        }
+    };
+    Ok(rows.into_iter().map(PlanRow::into_plan).collect())
+}
+
+pub async fn claim_plan(
+    pool: &SqlitePool,
+    plan_id: &str,
+    user_id: &str,
+) -> AppResult<Option<Plan>> {
+    sqlx::query("UPDATE plans SET user_id = ?, updated_at = ? WHERE id = ? AND user_id IS NULL")
+        .bind(user_id)
+        .bind(now_iso())
+        .bind(plan_id)
+        .execute(pool)
+        .await?;
+    get_plan(pool, plan_id).await
 }
 
 /// Sparse patch, mirroring the legacy `PATCH /api/plan/:id` semantics.
@@ -1032,6 +1094,103 @@ pub async fn set_web_rag_signature(
 ) -> AppResult<()> {
     let key = format!("web_rag_sig:{plan_id}");
     set_setting(pool, &key, &serde_json::Value::String(signature.to_string())).await
+}
+
+/* ----------------------------- users & sessions -------------------------- */
+
+pub async fn create_user(
+    pool: &SqlitePool,
+    email: &str,
+    password_hash: &str,
+    role: &str,
+) -> AppResult<UserRow> {
+    let id = new_id();
+    let ts = now_iso();
+    sqlx::query(
+        "INSERT INTO users (id, email, password_hash, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(email)
+    .bind(password_hash)
+    .bind(role)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+
+    find_user_by_id(pool, &id)
+        .await?
+        .ok_or_else(|| AppError::internal("User disappeared after insert"))
+}
+
+pub async fn find_user_by_email(pool: &SqlitePool, email: &str) -> AppResult<Option<UserRow>> {
+    let row = sqlx::query_as::<_, UserRow>(
+        "SELECT id, email, password_hash, role, tier_override, subscription_status,
+                stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
+         FROM users WHERE email = ?",
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn find_user_by_id(pool: &SqlitePool, id: &str) -> AppResult<Option<UserRow>> {
+    let row = sqlx::query_as::<_, UserRow>(
+        "SELECT id, email, password_hash, role, tier_override, subscription_status,
+                stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
+         FROM users WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn create_session(
+    pool: &SqlitePool,
+    token_hash: &str,
+    user_id: &str,
+    expires_at: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(token_hash)
+    .bind(user_id)
+    .bind(expires_at)
+    .bind(now_iso())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn find_session_user(
+    pool: &SqlitePool,
+    token_hash: &str,
+    now_iso_str: &str,
+) -> AppResult<Option<UserRow>> {
+    let row = sqlx::query_as::<_, UserRow>(
+        "SELECT u.id, u.email, u.password_hash, u.role, u.tier_override, u.subscription_status,
+                u.stripe_customer_id, u.current_period_end, u.prd_generations_used, u.created_at, u.updated_at
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.id = ? AND s.expires_at > ?",
+    )
+    .bind(token_hash)
+    .bind(now_iso_str)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn delete_session(pool: &SqlitePool, token_hash: &str) -> AppResult<()> {
+    sqlx::query("DELETE FROM sessions WHERE id = ?")
+        .bind(token_hash)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
