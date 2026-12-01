@@ -130,15 +130,22 @@ pub fn DashboardPage() -> impl IntoView {
                     let remaining = d.remaining_free_prds.unwrap_or(0);
                     let limit = d.free_prd_limit;
                     let used = d.prd_generations_used;
+                    let quota_pct = if limit > 0 {
+                        ((used as f64 / limit as f64) * 100.0).clamp(0.0, 100.0) as u32
+                    } else {
+                        100
+                    };
+                    let quota_full = !is_premium && remaining == 0;
                     let payments_enabled = d.payments_enabled;
                     let has_customer = d.has_stripe_customer;
                     let plans = d.plans.clone();
+                    let plan_count = plans.len();
 
                     view! {
                         <div class="dashboard-grid">
-                            <section class="dashboard-card">
+                            <section class="dashboard-card dash-account-card">
                                 <div class="dash-card-head">
-                                    <div>
+                                    <div class="dash-identity">
                                         <span class="muted small">{move || strings(lang.get()).auth_email}</span>
                                         <h2 class="dash-email">{email}</h2>
                                     </div>
@@ -154,29 +161,39 @@ pub fn DashboardPage() -> impl IntoView {
                                     </div>
                                     <div class="dash-stat">
                                         <span class="muted small">{move || strings(lang.get()).dash_next_due}</span>
-                                        <strong>
+                                        <strong class="tabular">
                                             {move || match period_end.as_deref() {
                                                 Some(dt) if !dt.is_empty() => format_date_short(dt),
                                                 _ => strings(lang.get()).dash_no_due_date.to_string(),
                                             }}
                                         </strong>
                                     </div>
-                                    <div class="dash-stat">
-                                        <span class="muted small">{move || strings(lang.get()).dash_quota_label}</span>
-                                        <strong>
-                                            {move || if is_premium {
-                                                strings(lang.get()).dash_quota_unlimited.to_string()
-                                            } else {
-                                                fill(
-                                                    strings(lang.get()).dash_quota_remaining,
-                                                    &[
-                                                        ("remaining", &remaining.to_string()),
-                                                        ("limit", &limit.to_string()),
-                                                        ("used", &used.to_string()),
-                                                    ],
-                                                )
-                                            }}
-                                        </strong>
+                                    <div class="dash-stat dash-stat-wide">
+                                        <div class="dash-quota-row">
+                                            <span class="muted small">{move || strings(lang.get()).dash_quota_label}</span>
+                                            <strong class="tabular">
+                                                {move || if is_premium {
+                                                    strings(lang.get()).dash_quota_unlimited.to_string()
+                                                } else {
+                                                    fill(
+                                                        strings(lang.get()).dash_quota_remaining,
+                                                        &[
+                                                            ("remaining", &remaining.to_string()),
+                                                            ("limit", &limit.to_string()),
+                                                            ("used", &used.to_string()),
+                                                        ],
+                                                    )
+                                                }}
+                                            </strong>
+                                        </div>
+                                        {(!is_premium).then(|| view! {
+                                            <div class="dash-quota-bar" aria-hidden="true">
+                                                <div
+                                                    class=if quota_full { "dash-quota-fill full" } else { "dash-quota-fill" }
+                                                    style=format!("width: {quota_pct}%")
+                                                ></div>
+                                            </div>
+                                        })}
                                     </div>
                                 </div>
 
@@ -221,8 +238,11 @@ pub fn DashboardPage() -> impl IntoView {
                                 </div>
                             </section>
 
-                            <section class="dashboard-card">
-                                <h2>{move || strings(lang.get()).dash_plans_title}</h2>
+                            <section class="dashboard-card dash-plans-card">
+                                <div class="dash-plans-head">
+                                    <h2>{move || strings(lang.get()).dash_plans_title}</h2>
+                                    <span class="dash-count-pill tabular">{plan_count}</span>
+                                </div>
                                 {if plans.is_empty() {
                                     view! {
                                         <div class="dash-empty">
