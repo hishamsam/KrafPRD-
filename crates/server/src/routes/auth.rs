@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::auth::{
     clear_session_cookie, extract_session_cookie, generate_session_token, hash_password,
     hash_session_token, normalize_email, set_session_cookie, validate_email, verify_password,
-    OptionalAuthUser, SESSION_COOKIE_NAME, SESSION_TTL_DAYS,
+    OptionalAuthUser, SESSION_TTL_DAYS,
 };
 use crate::db;
 use crate::error::{AppError, AppResult};
@@ -221,7 +221,7 @@ mod tests {
             .to_string();
         assert!(set_cookie.contains("HttpOnly"));
         assert!(set_cookie.contains("SameSite=Lax"));
-        assert!(set_cookie.contains(&format!("{}=", SESSION_COOKIE_NAME)));
+        assert!(set_cookie.contains(&format!("{}=", crate::auth::SESSION_COOKIE_NAME)));
 
         let body: Value =
             serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();

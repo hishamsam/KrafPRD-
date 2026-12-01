@@ -77,10 +77,7 @@ const SELECT_PLAN_BY_ID: &str = "SELECT id, idea, language, title, step, status,
      question_answers, experience, budget, plan_type, prd_addon_reserved, paywall_seen, \
      roadmap, model_provider, model_name, user_id, created_at, updated_at FROM plans WHERE id = ?";
 
-const SELECT_PLANS: &str = "SELECT id, idea, language, title, step, status, tech_stack, extras, \
-     question_answers, experience, budget, plan_type, prd_addon_reserved, paywall_seen, \
-     roadmap, model_provider, model_name, user_id, created_at, updated_at FROM plans ORDER BY updated_at DESC";
-
+#[cfg(test)]
 pub async fn create_plan(
     pool: &SqlitePool,
     idea: &str,
@@ -132,13 +129,6 @@ pub async fn get_plan(pool: &SqlitePool, id: &str) -> AppResult<Option<Plan>> {
         .fetch_optional(pool)
         .await?;
     Ok(row.map(PlanRow::into_plan))
-}
-
-pub async fn list_plans(pool: &SqlitePool) -> AppResult<Vec<Plan>> {
-    let rows = sqlx::query_as::<_, PlanRow>(SELECT_PLANS)
-        .fetch_all(pool)
-        .await?;
-    Ok(rows.into_iter().map(PlanRow::into_plan).collect())
 }
 
 /// Lists plans visible to the caller: owned by `user_id` plus legacy unowned
