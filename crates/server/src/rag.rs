@@ -21,6 +21,7 @@ use sqlx::{Row, SqlitePool};
 use crate::db::{self, new_id, now_iso};
 use crate::error::AppResult;
 use crate::model::{Attachment, Plan};
+use crate::util::{format_answer_value, urlencode_query_param as urlencode_param};
 
 pub const GLOBAL_PLAN_ID: &str = "__global__";
 const CORPUS_VERSION: &str = "rag_corpus_v1";
@@ -785,19 +786,6 @@ fn web_http_client() -> &'static reqwest::Client {
             .build()
             .expect("failed to build web RAG HTTP client")
     })
-}
-
-fn urlencode_param(input: &str) -> String {
-    input
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            b' ' => "+".to_string(),
-            other => format!("%{other:02X}"),
-        })
-        .collect()
 }
 
 fn strip_html_tags(raw: &str) -> String {
@@ -1878,31 +1866,6 @@ fn trigram_jaccard(a: &HashSet<[char; 3]>, b: &HashSet<[char; 3]>) -> f64 {
         0.0
     } else {
         inter / union
-    }
-}
-
-fn format_answer_value(val: &serde_json::Value) -> Option<String> {
-    match val {
-        serde_json::Value::String(s) => {
-            if s == "__skipped" {
-                return None;
-            }
-            let clean = s.strip_prefix("__custom:").unwrap_or(s).trim();
-            (!clean.is_empty()).then(|| clean.to_string())
-        }
-        serde_json::Value::Array(items) => {
-            let joined = items
-                .iter()
-                .filter_map(|v| v.as_str())
-                .filter(|s| *s != "__skipped")
-                .map(|s| s.strip_prefix("__custom:").unwrap_or(s).trim())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(", ");
-            (!joined.is_empty()).then_some(joined)
-        }
-        serde_json::Value::Null => None,
-        other => Some(other.to_string()),
     }
 }
 
