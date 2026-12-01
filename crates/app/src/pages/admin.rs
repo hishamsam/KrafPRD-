@@ -167,9 +167,9 @@ pub fn AdminPage() -> impl IntoView {
                         view! { <ErrorAlert message=err/> }.into_any()
                     } else {
                         view! {
-                            <div class="dashboard-grid">
+                            <div class="admin-grid">
                                 {move || analytics.get().map(|a| view! {
-                                    <section class="dashboard-card">
+                                    <section class="dashboard-card admin-analytics-card">
                                         <h2>{move || strings(lang.get()).admin_analytics_title}</h2>
                                         <div class="dash-stats admin-stats-grid">
                                             <div class="dash-stat">
@@ -200,7 +200,7 @@ pub fn AdminPage() -> impl IntoView {
                                     </section>
                                 })}
 
-                                <section class="dashboard-card">
+                                <section class="dashboard-card admin-settings-card">
                                     <h2>{move || strings(lang.get()).admin_settings_title}</h2>
                                     <form class="admin-inline-form" on:submit=on_save_limit>
                                         <label class="admin-field">
@@ -209,7 +209,7 @@ pub fn AdminPage() -> impl IntoView {
                                                 type="number"
                                                 min="0"
                                                 max="10000"
-                                                class="input"
+                                                class="admin-input"
                                                 prop:value=move || limit_input.get()
                                                 on:input=move |ev| {
                                                     if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
@@ -228,13 +228,13 @@ pub fn AdminPage() -> impl IntoView {
                                     </form>
                                 </section>
 
-                                <section class="dashboard-card">
+                                <section class="dashboard-card admin-users-card">
                                     <div class="dash-card-head">
                                         <h2>{move || strings(lang.get()).admin_users_title}</h2>
                                         <form class="admin-search-form" on:submit=on_search>
                                             <input
                                                 type="search"
-                                                class="input"
+                                                class="admin-input"
                                                 placeholder=move || strings(lang.get()).admin_search_placeholder
                                                 prop:value=move || search_query.get()
                                                 on:input=move |ev| {

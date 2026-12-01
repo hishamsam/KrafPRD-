@@ -3398,9 +3398,43 @@ textarea.inline-input {
 
 .admin-link { text-decoration: none; }
 
+.admin-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.admin-users-card {
+  grid-column: 1 / -1;
+}
+
+.admin-stats-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .admin-stat-num {
-  font-size: 1.35rem;
+  font-size: 1.5rem;
   font-variant-numeric: tabular-nums;
+}
+
+.admin-input {
+  min-height: 38px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  padding: 8px 12px;
+  font-family: inherit;
+  font-size: 0.9rem;
+  box-sizing: border-box;
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+
+.admin-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .admin-inline-form {
@@ -3414,6 +3448,7 @@ textarea.inline-input {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex: 1 1 160px;
 }
 
 .admin-search-form {
@@ -3421,6 +3456,10 @@ textarea.inline-input {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.admin-search-form .admin-input {
+  min-width: 220px;
 }
 
 .admin-table-wrap {
@@ -3435,10 +3474,26 @@ textarea.inline-input {
 
 .admin-table th,
 .admin-table td {
-  padding: 10px 12px;
+  padding: 11px 12px;
   text-align: left;
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
+}
+
+.admin-table tbody tr:hover {
+  background: var(--bg-sunken);
+}
+
+@media (max-width: 960px) {
+  .admin-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .admin-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .admin-table th {
