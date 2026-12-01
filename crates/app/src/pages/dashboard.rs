@@ -122,10 +122,17 @@ pub fn DashboardPage() -> impl IntoView {
                         <h1>{move || strings(lang.get()).dash_title}</h1>
                         <p class="muted">{move || strings(lang.get()).dash_subtitle}</p>
                     </div>
-                    <a class="btn ghost sm" href="/">
-                        <Icon name="plus" size=15/>
-                        {move || strings(lang.get()).dash_plans_create}
-                    </a>
+                    <div class="dashboard-header-actions">
+                        {move || store.user.get().filter(|u| u.role == "admin").map(|_| view! {
+                            <a class="btn ghost sm admin-link" href="/admin">
+                                {move || strings(lang.get()).nav_admin}
+                            </a>
+                        })}
+                        <a class="btn ghost sm" href="/">
+                            <Icon name="plus" size=15/>
+                            {move || strings(lang.get()).dash_plans_create}
+                        </a>
+                    </div>
                 </header>
 
                 {move || if store.user.get().is_none() {

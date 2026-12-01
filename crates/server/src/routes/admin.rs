@@ -1,0 +1,442 @@
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, patch};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::auth::AdminAuth;
+use crate::db;
+use crate::error::{AppError, AppResult};
+use crate::model::AdminUserSummary;
+use crate::routes::AppState;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/admin/analytics", get(analytics))
+        .route("/admin/users", get(list_users))
+        .route("/admin/users/{id}/tier", patch(update_user_tier))
+        .route("/admin/settings", get(get_settings).put(update_settings))
+}
+
+#[derive(Debug, Deserialize)]
+struct UserSearchQuery {
+    q: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateTierBody {
+    #[serde(alias = "tier")]
+    tier_override: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateSettingsBody {
+    free_prd_limit: i64,
+}
+
+async fn analytics(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+) -> AppResult<Json<Value>> {
+    let data = db::get_admin_analytics(&state.pool).await?;
+    Ok(Json(serde_json::to_value(data)?))
+}
+
+async fn list_users(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+    Query(query): Query<UserSearchQuery>,
+) -> AppResult<Json<Value>> {
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let rows = db::list_users_admin(&state.pool, query.q.as_deref(), limit).await?;
+    let users: Vec<AdminUserSummary> = rows.into_iter().map(AdminUserSummary::from).collect();
+    Ok(Json(json!({ "users": users })))
+}
+
+async fn update_user_tier(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+    Path(user_id): Path<String>,
+    Json(body): Json<UpdateTierBody>,
+) -> AppResult<Json<Value>> {
+    let normalized = match body.tier_override.trim() {
+        "none" | "free" => "none",
+        "free_premium" => "free_premium",
+        _ => {
+            return Err(AppError::bad_request(
+                "Tahap tidak sah. Gunakan 'free' atau 'free_premium'. / Invalid tier. Use 'free' or 'free_premium'.",
+            ));
+        }
+    };
+
+    let updated = db::update_user_tier_override(&state.pool, &user_id, normalized)
+        .await?
+        .ok_or_else(|| AppError::not_found("Pengguna tidak ditemui. / User not found."))?;
+
+    Ok(Json(json!({
+        "user": AdminUserSummary::from(updated),
+    })))
+}
+
+async fn get_settings(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+) -> AppResult<Json<Value>> {
+    let free_prd_limit = db::get_free_prd_limit(&state.pool).await?;
+    Ok(Json(json!({
+        "freePrdLimit": free_prd_limit,
+    })))
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+    Json(body): Json<UpdateSettingsBody>,
+) -> AppResult<Json<Value>> {
+    if body.free_prd_limit < 0 || body.free_prd_limit > 10_000 {
+        return Err(AppError::bad_request(
+            "Had PRD percuma mestilah antara 0 dan 10000. / Free PRD limit must be between 0 and 10000.",
+        ));
+    }
+    db::set_setting(
+        &state.pool,
+        "free_prd_limit",
+        &serde_json::json!(body.free_prd_limit),
+    )
+    .await?;
+
+    Ok(Json(json!({
+        "freePrdLimit": body.free_prd_limit,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes::{auth, billing, support};
+    use axum::body::{to_bytes, Body};
+    use axum::http::header::{COOKIE, SET_COOKIE};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    fn test_app(state: AppState) -> Router {
+        Router::new()
+            .nest(
+                "/api",
+                Router::new()
+                    .merge(auth::router())
+                    .merge(billing::router())
+                    .merge(support::router())
+                    .merge(router()),
+            )
+            .with_state(state)
+    }
+
+    async fn test_state(admin_key: &str, admin_emails: Vec<&str>) -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("krafprd-admin-test-{}", db::new_id()));
+        let pool = db::init_pool(&dir).await.unwrap();
+        let mut cfg = crate::config::Config::from_env();
+        cfg.admin_key = admin_key.to_string();
+        cfg.admin_emails = admin_emails
+            .into_iter()
+            .map(crate::auth::normalize_email)
+            .collect();
+        (AppState::new(pool, cfg), dir)
+    }
+
+    fn cookie_pair(set_cookie: &str) -> String {
+        set_cookie
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    }
+
+    async fn register_and_cookie(app: &Router, email: &str, password: &str) -> (String, String) {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "email": email, "password": password }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let cookie = cookie_pair(res.headers().get(SET_COOKIE).unwrap().to_str().unwrap());
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let id = body["user"]["id"].as_str().unwrap().to_string();
+        (id, cookie)
+    }
+
+    #[tokio::test]
+    async fn admin_endpoints_enforce_auth_and_allow_admin_role_or_key() {
+        let (state, dir) = test_state("secret-admin-key", vec!["boss@example.com"]).await;
+        let app = test_app(state);
+
+        // 1. Unauthenticated -> 401
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/analytics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Invalid X-Admin-Key -> 401
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/analytics")
+                    .header("x-admin-key", "wrong-key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Regular user -> 403
+        let (_user_id, user_cookie) =
+            register_and_cookie(&app, "regular@example.com", "password123").await;
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/analytics")
+                    .header(COOKIE, &user_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // 4. Valid X-Admin-Key -> 200
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/analytics")
+                    .header("x-admin-key", "secret-admin-key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 5. User matching ADMIN_EMAILS -> elevated to admin on register & allowed -> 200
+        let (_admin_id, admin_cookie) =
+            register_and_cookie(&app, "BOSS@Example.com", "password123").await;
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/analytics")
+                    .header(COOKIE, &admin_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn admin_analytics_counts_users_tiers_plans_and_prds() {
+        let (state, dir) = test_state("", vec!["admin@example.com"]).await;
+        let app = test_app(state.clone());
+
+        let (_admin_id, admin_cookie) =
+            register_and_cookie(&app, "admin@example.com", "password123").await;
+        let (sub_id, _sub_cookie) =
+            register_and_cookie(&app, "sub@example.com", "password123").await;
+        let (fp_id, _fp_cookie) =
+            register_and_cookie(&app, "fp@example.com", "password123").await;
+
+        db::update_user_subscription(&state.pool, &sub_id, Some("cus_1"), "active", None)
+            .await
+            .unwrap();
+        db::update_user_tier_override(&state.pool, &fp_id, "free_premium")
+            .await
+            .unwrap();
+
+        let plan = db::create_plan(&state.pool, "Idea 1", "en", None, None)
+            .await
+            .unwrap();
+        db::save_document(&state.pool, &plan.id, "# PRD 1")
+            .await
+            .unwrap();
+        db::save_document(&state.pool, &plan.id, "# PRD 2")
+            .await
+            .unwrap();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/analytics")
+                    .header(COOKIE, &admin_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+
+        assert_eq!(body["totalUsers"], 3);
+        assert_eq!(body["activeSubscribers"], 1);
+        assert_eq!(body["freePremiumUsers"], 1);
+        assert_eq!(body["freeTierUsers"], 1);
+        assert_eq!(body["totalPlans"], 1);
+        assert_eq!(body["totalPrdsGenerated"], 2);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn admin_can_search_users_toggle_free_premium_and_update_free_prd_limit() {
+        let (state, dir) = test_state("", vec!["admin@example.com"]).await;
+        let app = test_app(state);
+
+        let (_admin_id, admin_cookie) =
+            register_and_cookie(&app, "admin@example.com", "password123").await;
+        let (alice_id, alice_cookie) =
+            register_and_cookie(&app, "alice@example.com", "password123").await;
+        let (_bob_id, _bob_cookie) =
+            register_and_cookie(&app, "bob@example.com", "password123").await;
+
+        // Search for alice
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/users?q=alice")
+                    .header(COOKIE, &admin_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let search_body: Value = serde_json::from_slice(&bytes).unwrap();
+        let users = search_body["users"].as_array().unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0]["email"], "alice@example.com");
+        assert_eq!(users[0]["effectiveTier"], "free");
+
+        // Upgrade alice to free_premium
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{alice_id}/tier"))
+                    .header(COOKIE, &admin_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "tier": "free_premium" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let patch_body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(patch_body["user"]["tierOverride"], "free_premium");
+        assert_eq!(patch_body["user"]["effectiveTier"], "free_premium");
+
+        // Verify alice's dashboard immediately reflects free_premium
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/dashboard")
+                    .header(COOKIE, &alice_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let dash: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(dash["isPremium"], true);
+        assert_eq!(dash["effectiveTier"], "free_premium");
+
+        // Revert alice to free
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{alice_id}/tier"))
+                    .header(COOKIE, &admin_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "tier": "free" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Update free_prd_limit to 5
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/admin/settings")
+                    .header(COOKIE, &admin_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "freePrdLimit": 5 }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let settings: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(settings["freePrdLimit"], 5);
+
+        // Verify alice's dashboard reflects free tier and new limit of 5
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/dashboard")
+                    .header(COOKIE, &alice_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let dash: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(dash["isPremium"], false);
+        assert_eq!(dash["effectiveTier"], "free");
+        assert_eq!(dash["freePrdLimit"], 5);
+        assert_eq!(dash["remainingFreePrds"], 5);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
