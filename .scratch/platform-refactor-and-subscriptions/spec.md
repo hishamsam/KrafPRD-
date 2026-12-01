@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: resolved
 
 # KrafPRD Platform Refactoring, Self-Contained Auth, RM 12/Month Subscription & Agent Handoff
 

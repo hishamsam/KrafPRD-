@@ -4,9 +4,9 @@
 
 **Blocked by:** 01: Modularize LLM engine, prompts, and shared server helpers
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] RAG functionality is organized into cohesive submodules while preserving existing retrieval behavior and prompt context formatting.
-- [ ] All SQLite reads/writes for RAG chunks, FTS5 search, and web-RAG cache signatures live in the database repository layer rather than inside RAG business logic.
-- [ ] RAG reuses the shared server URL-encoding and answer-to-string helpers, and dead no-op statements are removed.
-- [ ] `npm run check`, `npm test`, and `npm run test:e2e` pass with zero regression.
+- [x] RAG functionality is organized into cohesive submodules while preserving existing retrieval behavior and prompt context formatting.
+- [x] All SQLite reads/writes for RAG chunks, FTS5 search, and web-RAG cache signatures live in the database repository layer rather than inside RAG business logic.
+- [x] RAG reuses the shared server URL-encoding and answer-to-string helpers, and dead no-op statements are removed.
+- [x] `npm run check`, `npm test`, and `npm run test:e2e` pass with zero regression.

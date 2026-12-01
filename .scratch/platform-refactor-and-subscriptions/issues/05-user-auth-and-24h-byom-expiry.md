@@ -4,9 +4,9 @@
 
 **Blocked by:** 02: Modularize plan HTTP routes & fix Feature Blueprint backfill
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Users can register, sign in, sign out, and fetch their current session via self-contained server endpoints backed by `users` and `sessions` tables in SQLite.
-- [ ] New Plans are associated with the authenticated `user_id`, while legacy Plans without a `user_id` remain readable/claimable without breaking existing SQLite databases.
-- [ ] Browser `localStorage` BYOM credentials record a save timestamp and automatically clear after 24 hours on app load and before outbound requests, displaying a bilingual (`ms`/`en`) prompt to re-enter the API key.
-- [ ] Server unit/integration tests and Playwright E2E tests verify registration, sign-in, session persistence, Plan ownership, and 24-hour BYOM key expiry.
+- [x] Users can register, sign in, sign out, and fetch their current session via self-contained server endpoints backed by `users` and `sessions` tables in SQLite.
+- [x] New Plans are associated with the authenticated `user_id`, while legacy Plans without a `user_id` remain readable/claimable without breaking existing SQLite databases.
+- [x] Browser `localStorage` BYOM credentials record a save timestamp and automatically clear after 24 hours on app load and before outbound requests, displaying a bilingual (`ms`/`en`) prompt to re-enter the API key.
+- [x] Server unit/integration tests and Playwright E2E tests verify registration, sign-in, session persistence, Plan ownership, and 24-hour BYOM key expiry.

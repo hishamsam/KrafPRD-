@@ -4,9 +4,9 @@
 
 **Blocked by:** 01: Modularize LLM engine, prompts, and shared server helpers
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Plan routes are split into focused domain modules (Plan CRUD, Discovery/Tech/Feature Blueprint, PRD streaming/sanitization/revision, Tasks/jobs, attachments/RAG, and Agent Execution Handoff) with identical external API contracts.
-- [ ] Feature Blueprint sub-feature backfill parses the `subFeatures` JSON structure that the backfill prompt instructs the model to return.
-- [ ] Regression test verifies Feature Blueprint sub-feature backfill populates sub-features against mock LLM output.
-- [ ] `npm run check`, `npm test`, and `npm run test:e2e` pass with zero regression.
+- [x] Plan routes are split into focused domain modules (Plan CRUD, Discovery/Tech/Feature Blueprint, PRD streaming/sanitization/revision, Tasks/jobs, attachments/RAG, and Agent Execution Handoff) with identical external API contracts.
+- [x] Feature Blueprint sub-feature backfill parses the `subFeatures` JSON structure that the backfill prompt instructs the model to return.
+- [x] Regression test verifies Feature Blueprint sub-feature backfill populates sub-features against mock LLM output.
+- [x] `npm run check`, `npm test`, and `npm run test:e2e` pass with zero regression.

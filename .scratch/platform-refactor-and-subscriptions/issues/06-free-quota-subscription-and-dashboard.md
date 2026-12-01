@@ -4,10 +4,10 @@
 
 **Blocked by:** 05: Self-contained User Auth & 24h BYOM key expiry
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Free Tier Users can use Idea, Tech Stack, Discovery, Feature Blueprint, and Tasks freely via BYOM, and can generate up to the configured PRD limit (default 2) without auto-continue passes consuming extra quota.
-- [ ] Exceeding the Free Tier PRD limit locks new PRD generation with a bilingual upgrade prompt (transparently noting RM 12/month supports VPS hosting & maintenance) while keeping existing PRDs readable and editable.
-- [ ] Stripe Checkout creates a recurring RM 12/month Subscription, webhooks (`checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`) update User subscription state and `current_period_end`, and Subscribers can open the Stripe Customer Portal.
-- [ ] Authenticated Users can open their User Dashboard to view their tier, subscription status, next due date, remaining Free Tier quota, and owned Plan/PRD history.
-- [ ] Server tests (including signed Stripe webhook lifecycle tests) and Playwright E2E tests pass for Free Tier quota lock, upgrade flow, and User Dashboard.
+- [x] Free Tier Users can use Idea, Tech Stack, Discovery, Feature Blueprint, and Tasks freely via BYOM, and can generate up to the configured PRD limit (default 2) without auto-continue passes consuming extra quota.
+- [x] Exceeding the Free Tier PRD limit locks new PRD generation with a bilingual upgrade prompt (transparently noting RM 12/month supports VPS hosting & maintenance) while keeping existing PRDs readable and editable.
+- [x] Stripe Checkout creates a recurring RM 12/month Subscription, webhooks (`checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`) update User subscription state and `current_period_end`, and Subscribers can open the Stripe Customer Portal.
+- [x] Authenticated Users can open their User Dashboard to view their tier, subscription status, next due date, remaining Free Tier quota, and owned Plan/PRD history.
+- [x] Server tests (including signed Stripe webhook lifecycle tests) and Playwright E2E tests pass for Free Tier quota lock, upgrade flow, and User Dashboard.
