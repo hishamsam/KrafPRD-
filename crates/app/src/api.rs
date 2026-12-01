@@ -8,9 +8,15 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::i18n::{fill, strings};
 use crate::types::*;
+use crate::utils::{storage_get, Lang};
 
 const API: &str = "/api";
+
+fn current_lang() -> Lang {
+    Lang::from_str(&storage_get("krafprd_lang").unwrap_or_else(|| "ms".into()))
+}
 
 /// Where paid artefacts stand for a plan. `handoffToken` is set once the
 /// handoff (or the both bundle) has been purchased.
@@ -53,7 +59,7 @@ pub async fn purchase_handoff(plan_id: &str) -> Result<String, String> {
         .get("url")
         .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| "Tiada URL pembayaran / No checkout URL".to_string())
+        .ok_or_else(|| strings(current_lang()).err_no_checkout_url.to_string())
 }
 
 
@@ -402,7 +408,7 @@ impl StreamHandle {
         let promise = reader.read();
         let result = JsFuture::from(promise)
             .await
-            .map_err(|e| format!("stream read failed: {e:?}"))?;
+            .map_err(|e| fill(strings(current_lang()).err_stream_read, &[("err", &format!("{e:?}"))]))?;
         let finished = js_sys::Reflect::get(&result, &JsValue::from_str("done"))
             .ok()
             .and_then(|value| value.as_bool())
@@ -412,14 +418,14 @@ impl StreamHandle {
             let tail = self
                 .decoder
                 .decode()
-                .map_err(|e| format!("decode failed: {e:?}"))?;
+                .map_err(|e| fill(strings(current_lang()).err_stream_decode, &[("err", &format!("{e:?}"))]))?;
             if tail.is_empty() {
                 return Ok(None);
             }
             return Ok(Some(tail));
         }
         let value = js_sys::Reflect::get(&result, &JsValue::from_str("value"))
-            .map_err(|e| format!("stream value failed: {e:?}"))?;
+            .map_err(|e| fill(strings(current_lang()).err_stream_value, &[("err", &format!("{e:?}"))]))?;
         let bytes = js_sys::Uint8Array::new(&value);
         let mut buffer = vec![0u8; bytes.length() as usize];
         bytes.copy_to(&mut buffer);
@@ -431,12 +437,12 @@ impl StreamHandle {
         options.set_stream(true);
         self.decoder
             .decode_with_u8_array_and_options(buffer, &options)
-            .map_err(|e| format!("decode failed: {e:?}"))
+            .map_err(|e| fill(strings(current_lang()).err_stream_decode, &[("err", &format!("{e:?}"))]))
     }
 }
 
 async fn fetch_stream(url: &str, body: &Value) -> Result<StreamHandle, String> {
-    let window = web_sys::window().ok_or("no window")?;
+    let window = web_sys::window().ok_or_else(|| strings(current_lang()).err_no_window.to_string())?;
     let headers = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
     headers
         .set("Content-Type", "application/json")
@@ -452,7 +458,9 @@ async fn fetch_stream(url: &str, body: &Value) -> Result<StreamHandle, String> {
     let response = JsFuture::from(window.fetch_with_request(&request))
         .await
         .map_err(|e| format!("{e:?}"))?;
-    let response: web_sys::Response = response.dyn_into().map_err(|_| "invalid response")?;
+    let response: web_sys::Response = response
+        .dyn_into()
+        .map_err(|_| strings(current_lang()).err_invalid_response.to_string())?;
 
     let status = response.status();
     let content_type = response
@@ -487,11 +495,13 @@ async fn fetch_stream(url: &str, body: &Value) -> Result<StreamHandle, String> {
         return Err(message);
     }
 
-    let body = response.body().ok_or("empty response body")?;
+    let body = response
+        .body()
+        .ok_or_else(|| strings(current_lang()).err_empty_body.to_string())?;
     let reader = body
         .get_reader()
         .dyn_into::<web_sys::ReadableStreamDefaultReader>()
-        .map_err(|_| "cannot read stream")?;
+        .map_err(|_| strings(current_lang()).err_cannot_read_stream.to_string())?;
     let decoder = web_sys::TextDecoder::new().map_err(|e| format!("{e:?}"))?;
 
     Ok(StreamHandle {
@@ -579,13 +589,13 @@ pub async fn generate_prd(
     let full = read_prd_stream(
         &format!("{API}/plan/generate"),
         &body,
-        "PRD stream interrupted",
+        strings(current_lang()).err_prd_stream_interrupted,
         on_delta,
     )
     .await?;
 
     if full.trim().is_empty() {
-        return Err("Model returned an empty PRD document".into());
+        return Err(strings(current_lang()).err_prd_empty.to_string());
     }
     Ok(full)
 }
@@ -605,7 +615,7 @@ pub async fn continue_prd(
     let appended = read_prd_stream(
         &format!("{API}/plan/prd/continue"),
         &body,
-        "PRD continuation interrupted",
+        strings(current_lang()).err_prd_continue_interrupted,
         on_delta,
     )
     .await?;
@@ -692,7 +702,7 @@ pub async fn send_chat(
         return Err(error);
     }
     if !saw_finish {
-        return Err("Sambungan strim semakan PRD terputus sebelum selesai. / Revision stream closed before completion.".into());
+        return Err(strings(current_lang()).err_chat_stream_closed.to_string());
     }
     Ok(())
 }

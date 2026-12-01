@@ -2,22 +2,17 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 
 use crate::components::*;
-use crate::i18n::{fill, strings};
+use crate::i18n::{fill, strings, KANBAN_COLUMNS};
 use crate::icons::Icon;
 use krafprd_markdown::render_inline;
-use crate::pages::prd::{
-    group_tasks, resolve_task_feature, set_task_status_optimistic, split_task_scope,
-    tasks_to_markdown, toggle_task,
-};
 use crate::store::use_store;
+use crate::task_helpers::{
+    build_batch_prompt, build_task_prompt, current_origin, free_copies_note, group_tasks,
+    resolve_task_feature, set_task_status_optimistic, split_task_scope, tasks_to_markdown,
+    toggle_task,
+};
 use crate::types::*;
 use crate::utils::*;
-
-const COLUMNS: [(&str, &str, &str); 3] = [
-    ("todo", "Senarai Tugas", "List Task"),
-    ("in_progress", "Sedang Berjalan", "On Progress"),
-    ("done", "Selesai", "Done"),
-];
 
 #[component]
 pub fn TasksWorkspace() -> impl IntoView {
@@ -245,9 +240,12 @@ pub fn TasksWorkspace() -> impl IntoView {
                 })
                 .unwrap_or_default();
 
-            COLUMNS
+            KANBAN_COLUMNS
                 .into_iter()
-                .map(|(status, ms, en)| {
+                .map(|col| {
+                    let status = col.status;
+                    let ms = col.ms;
+                    let en = col.en;
                     let items: Vec<GeneratedTask> = all
                         .iter()
                         .filter(|task| task.status == status)
@@ -868,12 +866,6 @@ pub fn TasksWorkspace() -> impl IntoView {
     }
 }
 
-fn current_origin() -> String {
-    web_sys::window()
-        .and_then(|w| w.location().origin().ok())
-        .unwrap_or_else(|| "http://localhost:8787".to_string())
-}
-
 fn build_connected_cli(plan_id: &str, token: Option<&str>) -> String {
     let origin = current_origin();
     match token {
@@ -882,87 +874,5 @@ fn build_connected_cli(plan_id: &str, token: Option<&str>) -> String {
         ),
         // Unpaid: fetching this prints the limited preview and the buy hint.
         None => format!("curl -fsSL {origin}/api/plan/{plan_id}/agent-handoff?context7=1"),
-    }
-}
-
-pub fn build_task_prompt(
-    task: &GeneratedTask,
-    feature_name: Option<&str>,
-    payload: &PlanPayload,
-    lang: Lang,
-) -> String {
-    let origin = current_origin();
-    let title = payload.plan.display_title();
-    let en = lang == Lang::En;
-    let mut lines = vec![
-        if en {
-            format!("# Implement Task: {}", task.title)
-        } else {
-            format!("# Laksanakan Tugas: {}", task.title)
-        },
-        format!("{}: {}", if en { "Project" } else { "Projek" }, title),
-    ];
-    if let Some(name) = feature_name {
-        lines.push(format!("{}: {}", if en { "Feature" } else { "Ciri" }, name));
-    }
-    lines.push(format!(
-        "{}: `curl -fsSL {origin}/api/plan/{}/agent-handoff?context7=1`",
-        if en { "Full PRD & Handoff" } else { "Rujukan PRD Penuh" },
-        payload.plan.id
-    ));
-    if let Some(desc) = task.description.as_deref().filter(|d| !d.trim().is_empty()) {
-        lines.push(String::new());
-        lines.push(if en { "### Technical Scope" } else { "### Skop Teknikal" }.into());
-        lines.push(desc.to_string());
-    }
-    lines.push(String::new());
-    lines.push("use context7".into());
-    lines.push(format!(
-        "- {}: `curl -s -X PATCH {origin}/api/plan/tasks/{}/status -H \"Content-Type: application/json\" -d '{{\"status\":\"in_progress\"}}'`",
-        if en { "Start" } else { "Mula" },
-        task.id
-    ));
-    lines.push(format!(
-        "- {}: `curl -s -X PATCH {origin}/api/plan/tasks/{}/status -H \"Content-Type: application/json\" -d '{{\"status\":\"done\"}}'`",
-        if en { "Complete" } else { "Selesai" },
-        task.id
-    ));
-    lines.join("\n")
-}
-
-fn build_batch_prompt(tasks: &[GeneratedTask], payload: &PlanPayload, lang: Lang) -> String {
-    let origin = current_origin();
-    let title = payload.plan.display_title();
-    let en = lang == Lang::En;
-    let mut lines = vec![
-        if en {
-            format!("# KrafPRD Task Backlog — {title}")
-        } else {
-            format!("# Senarai Tugas KrafPRD — {title}")
-        },
-        format!(
-            "{}: `curl -fsSL {origin}/api/plan/{}/agent-handoff?context7=1`",
-            if en { "Full handoff" } else { "Handoff penuh" },
-            payload.plan.id
-        ),
-        "use context7".to_string(),
-        String::new(),
-    ];
-    for (idx, task) in tasks.iter().enumerate() {
-        lines.push(format!("{}. [{}] **{}**", idx + 1, task.status, task.title));
-        if let Some(desc) = task.description.as_deref().filter(|d| !d.trim().is_empty()) {
-            lines.push(format!("   - {desc}"));
-        }
-    }
-    lines.join("\n")
-}
-
-/// Appended to the free copy so the buyer-facing value stays visible without
-/// hiding what the paid handoff adds.
-fn free_copies_note(lang: Lang) -> String {
-    if lang == Lang::En {
-        "> Task titles and details from KrafPRD. The agent-ready prompt, Context7 setup\n> and PRD reference are included in the paid handoff.\n".to_string()
-    } else {
-        "> Tajuk dan butiran tugas daripada KrafPRD. Prompt sedia ejen, persediaan Context7\n> dan rujukan PRD disertakan dalam handoff berbayar.\n".to_string()
     }
 }

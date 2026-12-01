@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 use wasm_bindgen::JsCast;
 
-use crate::i18n::{fill, strings};
+use crate::i18n::{fill, strings, RAIL_STEPS};
 use crate::icons::Icon;
 use krafprd_markdown::render_markdown;
 use crate::store::use_store;
@@ -38,14 +38,6 @@ pub fn Spinner(#[prop(optional, into)] label: Option<String>) -> impl IntoView {
 
 /* -------------------------------- top bar -------------------------------- */
 
-const RAIL: [(usize, &str, &str); 5] = [
-    (2, "Penemuan", "Discovery"),
-    (3, "Teknologi", "Tech Stack"),
-    (4, "Peta Ciri", "Blueprint"),
-    (5, "Studio PRD", "PRD Studio"),
-    (6, "Tugas", "Tasks"),
-];
-
 #[component]
 pub fn TopBar(
     #[prop(optional, into)] plan_id: Option<Signal<Option<String>>>,
@@ -75,8 +67,11 @@ pub fn TopBar(
                     let active = step_signal.get();
                     let max = max_signal.get();
                     view! {
-                        <nav class="step-rail" aria-label="Workflow stages">
-                            {RAIL.into_iter().map(|(index, ms, en)| {
+                        <nav class="step-rail" aria-label=move || strings(lang.get()).aria_workflow_stages>
+                            {RAIL_STEPS.into_iter().map(|step_item| {
+                                let index = step_item.index;
+                                let ms = step_item.ms;
+                                let en = step_item.en;
                                 let navigate = navigate.clone();
                                 let rail_plan = rail_plan.clone();
                                 let class = format!(
@@ -126,7 +121,7 @@ pub fn TopBar(
                             <Icon name="history"/>
                         </button>
 
-                        <div class="lang-switch" role="group" aria-label="Language">
+                        <div class="lang-switch" role="group" aria-label=move || strings(lang.get()).aria_language>
                             <button
                                 class=move || if lang.get() == Lang::Ms { "active" } else { "" }
                                 on:click=move |_| store.set_lang(Lang::Ms)
@@ -190,6 +185,7 @@ pub fn ModalShell(
     #[prop(into)] title: Signal<String>,
     children: Children,
 ) -> impl IntoView {
+    let lang = use_store().lang;
     let body = children();
     let display = move || if open.get() { "grid" } else { "none" };
     let esc_handle = window_event_listener(leptos::ev::keydown, move |ev| {
@@ -207,7 +203,7 @@ pub fn ModalShell(
             <div class="modal" role="dialog" aria-modal="true" on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()>
                 <div class="modal-head">
                     <h2>{move || title.get()}</h2>
-                    <button class="icon-btn" on:click=move |_| on_close.run(()) aria-label="Close">
+                    <button class="icon-btn" on:click=move |_| on_close.run(()) aria-label=move || strings(lang.get()).common_close>
                         <Icon name="x"/>
                     </button>
                 </div>
@@ -432,9 +428,9 @@ pub fn ByomDrawer() -> impl IntoView {
                 <label class="field">
                     <span>{move || strings(lang.get()).byom_protocol}</span>
                     <select prop:value=move || draft.get().protocol on:change=on_protocol>
-                        <option value="openai">"OpenAI-compatible (/chat/completions)"</option>
-                        <option value="anthropic">"Anthropic Messages (/messages)"</option>
-                        <option value="gemini">"Google Gemini (:generateContent)"</option>
+                        <option value="openai">{move || strings(lang.get()).byom_proto_openai}</option>
+                        <option value="anthropic">{move || strings(lang.get()).byom_proto_anthropic}</option>
+                        <option value="gemini">{move || strings(lang.get()).byom_proto_gemini}</option>
                     </select>
                 </label>
             })}

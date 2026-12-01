@@ -2,39 +2,11 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 
 use crate::components::*;
-use crate::i18n::{fill, strings};
+use crate::i18n::{fill, strings, STARTERS};
 use crate::icons::Icon;
 use crate::store::use_store;
 use crate::types::*;
 use crate::utils::*;
-
-struct Starter {
-    ms_label: &'static str,
-    en_label: &'static str,
-    ms_idea: &'static str,
-    en_idea: &'static str,
-}
-
-const STARTERS: [Starter; 3] = [
-    Starter {
-        ms_label: "Sistem Invois PKS",
-        en_label: "SME Invoicing System",
-        ms_idea: "Aplikasi web pengurusan invois dan sebut harga untuk perniagaan PKS Malaysia, sokong PDF, peringatan WhatsApp/emel, pengiraan cukai SST, dan laporan aliran tunai bulanan.",
-        en_idea: "A web invoicing and quotation system for Malaysian SMEs with PDF export, WhatsApp/email reminders, SST tax calculation, and monthly cashflow reports.",
-    },
-    Starter {
-        ms_label: "Portal Tempahan Klinik",
-        en_label: "Clinic Booking Portal",
-        ms_idea: "Portal tempahan janji temu klinik pergigian dengan kalendar doktor masa nyata, notifikasi SMS, rekod pesakit ringkas dan integrasi pembayaran deposit.",
-        en_idea: "A dental clinic appointment booking portal with real-time doctor calendars, SMS notifications, concise patient records, and deposit payment integration.",
-    },
-    Starter {
-        ms_label: "Penjejak Inventori Kedai",
-        en_label: "Store Inventory Tracker",
-        ms_idea: "Sistem inventori berbilang cawangan untuk kedai runcit dengan imbasan kod bar mudah alih, amaran stok rendah dan eksport laporan jualan harian.",
-        en_idea: "A multi-branch retail inventory system with mobile barcode scanning, low-stock alerts, and daily sales report exports.",
-    },
-];
 
 const MIN_CHARS: usize = 24;
 
@@ -194,7 +166,7 @@ pub fn HomePage() -> impl IntoView {
                 <div class="hero-copy">
                     <h1 class="hero-title">{move || strings(lang.get()).home_heading}</h1>
                     <p class="hero-subtitle">{move || strings(lang.get()).home_subtitle}</p>
-                    <ol class="workflow-strip" aria-label="Workflow">
+                    <ol class="workflow-strip" aria-label=move || strings(lang.get()).aria_workflow>
                         <li class="wf-node active" aria-current="step">
                             <span class="wf-num">"1"</span>
                             <span>{move || strings(lang.get()).nav_step_idea}</span>
