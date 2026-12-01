@@ -4,7 +4,7 @@ use argon2::Argon2;
 use axum::extract::FromRequestParts;
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::request::Parts;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -127,7 +127,13 @@ impl FromRequestParts<AppState> for OptionalAuthUser {
             return Ok(OptionalAuthUser(None));
         };
         let token_hash = hash_session_token(&token);
-        let user = db::find_session_user(&state.pool, &token_hash, &db::now_iso()).await?;
+        let mut user = db::find_session_user(&state.pool, &token_hash, &db::now_iso()).await?;
+        if let Some(ref mut u) = user {
+            if state.config.is_admin_email(&u.email) && u.role != "admin" {
+                db::update_user_role(&state.pool, &u.id, "admin").await?;
+                u.role = "admin".to_string();
+            }
+        }
         Ok(OptionalAuthUser(user))
     }
 }
@@ -146,5 +152,53 @@ impl FromRequestParts<AppState> for AuthUser {
             )
             .with_code("UNAUTHORIZED")
         })
+    }
+}
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Admin authorization extractor: accepts either a valid `X-Admin-Key` header
+/// or an authenticated `admin` User session.
+#[derive(Debug, Clone)]
+pub struct AdminAuth;
+
+impl FromRequestParts<AppState> for AdminAuth {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(header_val) = parts.headers.get("x-admin-key") {
+            let provided = header_val.to_str().unwrap_or("");
+            if !state.config.admin_key.is_empty()
+                && constant_time_eq(provided.as_bytes(), state.config.admin_key.as_bytes())
+            {
+                return Ok(AdminAuth);
+            }
+            return Err(AppError::unauthorized(
+                "Kunci admin tidak sah. / Invalid admin key.",
+            )
+            .with_code("INVALID_ADMIN_KEY"));
+        }
+
+        let OptionalAuthUser(maybe) = OptionalAuthUser::from_request_parts(parts, state).await?;
+        match maybe {
+            None => Err(AppError::unauthorized(
+                "Sila log masuk untuk meneruskan. / Please sign in to continue.",
+            )
+            .with_code("UNAUTHORIZED")),
+            Some(user) if user.role == "admin" => Ok(AdminAuth),
+            Some(_) => Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "Akses admin diperlukan. / Admin access required.",
+            )
+            .with_code("FORBIDDEN")),
+        }
     }
 }

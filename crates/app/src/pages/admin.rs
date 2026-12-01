@@ -1,0 +1,336 @@
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+
+use crate::components::{ErrorAlert, Spinner, TopBar};
+use crate::i18n::strings;
+use crate::store::use_store;
+use crate::types::{AdminAnalytics, AdminUserSummary};
+use crate::utils::Lang;
+
+fn tier_label(lang: Lang, tier: &str) -> &'static str {
+    let t = strings(lang);
+    match tier {
+        "subscription" => t.dash_tier_sub,
+        "free_premium" => t.dash_tier_free_premium,
+        _ => t.dash_tier_free,
+    }
+}
+
+#[component]
+pub fn AdminPage() -> impl IntoView {
+    let store = use_store();
+    let lang = store.lang;
+
+    let analytics: RwSignal<Option<AdminAnalytics>> = RwSignal::new(None);
+    let users: RwSignal<Vec<AdminUserSummary>> = RwSignal::new(Vec::new());
+    let limit_input = RwSignal::new("2".to_string());
+    let search_query = RwSignal::new(String::new());
+    let loading = RwSignal::new(false);
+    let saving_limit = RwSignal::new(false);
+    let busy_user: RwSignal<Option<String>> = RwSignal::new(None);
+    let error: RwSignal<Option<String>> = RwSignal::new(None);
+
+    let load_all = move |q: String| {
+        loading.set(true);
+        error.set(None);
+        leptos::task::spawn_local(async move {
+            let a_res = crate::api::get_admin_analytics().await;
+            let u_res = crate::api::list_admin_users(&q).await;
+            let s_res = crate::api::get_admin_settings().await;
+
+            match (a_res, u_res, s_res) {
+                (Ok(a), Ok(u), Ok(limit)) => {
+                    analytics.set(Some(a));
+                    users.set(u);
+                    limit_input.set(limit.to_string());
+                    error.set(None);
+                }
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                    error.set(Some(e));
+                }
+            }
+            loading.set(false);
+        });
+    };
+
+    Effect::new(move |_| {
+        let is_admin = store
+            .user
+            .get()
+            .is_some_and(|u| u.role == "admin");
+        if !is_admin {
+            analytics.set(None);
+            users.set(Vec::new());
+            loading.set(false);
+            return;
+        }
+        load_all(search_query.get_untracked());
+    });
+
+    let on_search = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let q = search_query.get_untracked();
+        leptos::task::spawn_local(async move {
+            match crate::api::list_admin_users(&q).await {
+                Ok(u) => users.set(u),
+                Err(e) => store.notify(e),
+            }
+        });
+    };
+
+    let on_save_limit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if saving_limit.get_untracked() {
+            return;
+        }
+        let parsed = limit_input.get_untracked().trim().parse::<i64>().unwrap_or(-1);
+        if parsed < 0 {
+            return;
+        }
+        saving_limit.set(true);
+        leptos::task::spawn_local(async move {
+            match crate::api::update_admin_free_prd_limit(parsed).await {
+                Ok(saved) => {
+                    limit_input.set(saved.to_string());
+                    store.notify(strings(lang.get_untracked()).admin_limit_saved);
+                }
+                Err(e) => store.notify(e),
+            }
+            saving_limit.set(false);
+        });
+    };
+
+    let toggle_user_tier = move |user_id: String, current_override: String| {
+        if busy_user.get_untracked().is_some() {
+            return;
+        }
+        let next_tier = if current_override == "free_premium" {
+            "free"
+        } else {
+            "free_premium"
+        };
+        busy_user.set(Some(user_id.clone()));
+        leptos::task::spawn_local(async move {
+            match crate::api::update_admin_user_tier(&user_id, next_tier).await {
+                Ok(updated) => {
+                    users.update(|list| {
+                        if let Some(slot) = list.iter_mut().find(|u| u.id == updated.id) {
+                            *slot = updated;
+                        }
+                    });
+                    if let Ok(fresh_analytics) = crate::api::get_admin_analytics().await {
+                        analytics.set(Some(fresh_analytics));
+                    }
+                    store.notify(strings(lang.get_untracked()).admin_tier_updated);
+                }
+                Err(e) => store.notify(e),
+            }
+            busy_user.set(None);
+        });
+    };
+
+    view! {
+        <div class="page-shell">
+            <TopBar/>
+            <main class="dashboard-page">
+                <header class="dashboard-header">
+                    <div>
+                        <h1>{move || strings(lang.get()).admin_title}</h1>
+                        <p class="muted">{move || strings(lang.get()).admin_subtitle}</p>
+                    </div>
+                    <a class="btn ghost sm" href="/dashboard">
+                        {move || strings(lang.get()).admin_back_dashboard}
+                    </a>
+                </header>
+
+                {move || {
+                    let current = store.user.get();
+                    if current.is_none() {
+                        view! {
+                            <section class="dashboard-card auth-gate-card">
+                                <p>{move || strings(lang.get()).dash_sign_in_prompt}</p>
+                                <button
+                                    type="button"
+                                    class="btn primary"
+                                    on:click=move |_| store.auth_open.set(true)
+                                >
+                                    {move || strings(lang.get()).auth_sign_in}
+                                </button>
+                            </section>
+                        }.into_any()
+                    } else if current.as_ref().is_some_and(|u| u.role != "admin") {
+                        view! {
+                            <section class="dashboard-card auth-gate-card">
+                                <p>{move || strings(lang.get()).admin_forbidden}</p>
+                                <a class="btn ghost sm" href="/dashboard">
+                                    {move || strings(lang.get()).admin_back_dashboard}
+                                </a>
+                            </section>
+                        }.into_any()
+                    } else if loading.get() && analytics.get().is_none() {
+                        view! {
+                            <div class="center-pad">
+                                <Spinner label=strings(lang.get()).common_loading.to_string()/>
+                            </div>
+                        }.into_any()
+                    } else if let Some(err) = error.get() {
+                        view! { <ErrorAlert message=err/> }.into_any()
+                    } else {
+                        view! {
+                            <div class="dashboard-grid">
+                                {move || analytics.get().map(|a| view! {
+                                    <section class="dashboard-card">
+                                        <h2>{move || strings(lang.get()).admin_analytics_title}</h2>
+                                        <div class="dash-stats admin-stats-grid">
+                                            <div class="dash-stat">
+                                                <span class="muted small">{move || strings(lang.get()).admin_stat_total_users}</span>
+                                                <strong class="admin-stat-num">{a.total_users}</strong>
+                                            </div>
+                                            <div class="dash-stat">
+                                                <span class="muted small">{move || strings(lang.get()).admin_stat_active_subs}</span>
+                                                <strong class="admin-stat-num">{a.active_subscribers}</strong>
+                                            </div>
+                                            <div class="dash-stat">
+                                                <span class="muted small">{move || strings(lang.get()).admin_stat_free_tier}</span>
+                                                <strong class="admin-stat-num">{a.free_tier_users}</strong>
+                                            </div>
+                                            <div class="dash-stat">
+                                                <span class="muted small">{move || strings(lang.get()).admin_stat_free_premium}</span>
+                                                <strong class="admin-stat-num">{a.free_premium_users}</strong>
+                                            </div>
+                                            <div class="dash-stat">
+                                                <span class="muted small">{move || strings(lang.get()).admin_stat_total_plans}</span>
+                                                <strong class="admin-stat-num">{a.total_plans}</strong>
+                                            </div>
+                                            <div class="dash-stat">
+                                                <span class="muted small">{move || strings(lang.get()).admin_stat_total_prds}</span>
+                                                <strong class="admin-stat-num">{a.total_prds_generated}</strong>
+                                            </div>
+                                        </div>
+                                    </section>
+                                })}
+
+                                <section class="dashboard-card">
+                                    <h2>{move || strings(lang.get()).admin_settings_title}</h2>
+                                    <form class="admin-inline-form" on:submit=on_save_limit>
+                                        <label class="admin-field">
+                                            <span class="muted small">{move || strings(lang.get()).admin_free_limit_label}</span>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max="10000"
+                                                class="input"
+                                                prop:value=move || limit_input.get()
+                                                on:input=move |ev| {
+                                                    if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                                        limit_input.set(el.value());
+                                                    }
+                                                }
+                                            />
+                                        </label>
+                                        <button
+                                            type="submit"
+                                            class="btn primary sm"
+                                            disabled=move || saving_limit.get()
+                                        >
+                                            {move || strings(lang.get()).admin_save_limit}
+                                        </button>
+                                    </form>
+                                </section>
+
+                                <section class="dashboard-card">
+                                    <div class="dash-card-head">
+                                        <h2>{move || strings(lang.get()).admin_users_title}</h2>
+                                        <form class="admin-search-form" on:submit=on_search>
+                                            <input
+                                                type="search"
+                                                class="input"
+                                                placeholder=move || strings(lang.get()).admin_search_placeholder
+                                                prop:value=move || search_query.get()
+                                                on:input=move |ev| {
+                                                    if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                                        search_query.set(el.value());
+                                                    }
+                                                }
+                                            />
+                                            <button type="submit" class="btn ghost sm">
+                                                {move || strings(lang.get()).admin_search_btn}
+                                            </button>
+                                        </form>
+                                    </div>
+
+                                    {move || {
+                                        let list = users.get();
+                                        if list.is_empty() {
+                                            view! {
+                                                <p class="muted">{move || strings(lang.get()).admin_users_empty}</p>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <div class="admin-table-wrap">
+                                                    <table class="admin-table">
+                                                        <thead>
+                                                            <tr>
+                                                                <th>{move || strings(lang.get()).admin_col_email}</th>
+                                                                <th>{move || strings(lang.get()).admin_col_tier}</th>
+                                                                <th>{move || strings(lang.get()).admin_col_status}</th>
+                                                                <th>{move || strings(lang.get()).admin_col_prds}</th>
+                                                                <th>{move || strings(lang.get()).admin_col_actions}</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            {list.into_iter().map(|u| {
+                                                                let uid = u.id.clone();
+                                                                let uid_busy = u.id.clone();
+                                                                let override_val = u.tier_override.clone();
+                                                                let override_for_btn = u.tier_override.clone();
+                                                                let eff_tier = u.effective_tier.clone();
+                                                                let is_free_prem = override_val == "free_premium";
+                                                                let is_prem = eff_tier != "free";
+                                                                view! {
+                                                                    <tr>
+                                                                        <td>
+                                                                            <span class="admin-user-email">{u.email}</span>
+                                                                            {(u.role == "admin").then(|| view! {
+                                                                                <span class="admin-role-tag">"admin"</span>
+                                                                            })}
+                                                                        </td>
+                                                                        <td>
+                                                                            <span class=if is_prem { "tier-badge premium" } else { "tier-badge free" }>
+                                                                                {move || tier_label(lang.get(), &eff_tier)}
+                                                                            </span>
+                                                                        </td>
+                                                                        <td>{u.subscription_status}</td>
+                                                                        <td>{u.prd_generations_used}</td>
+                                                                        <td>
+                                                                            <button
+                                                                                type="button"
+                                                                                class=if is_free_prem { "btn ghost sm" } else { "btn primary sm" }
+                                                                                disabled=move || busy_user.get().as_deref() == Some(uid_busy.as_str())
+                                                                                on:click=move |_| toggle_user_tier(uid.clone(), override_for_btn.clone())
+                                                                            >
+                                                                                {move || if is_free_prem {
+                                                                                    strings(lang.get()).admin_revoke_premium
+                                                                                } else {
+                                                                                    strings(lang.get()).admin_grant_premium
+                                                                                }}
+                                                                            </button>
+                                                                        </td>
+                                                                    </tr>
+                                                                }
+                                                            }).collect_view()}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            }.into_any()
+                                        }
+                                    }}
+                                </section>
+                            </div>
+                        }.into_any()
+                    }
+                }}
+            </main>
+        </div>
+    }
+}

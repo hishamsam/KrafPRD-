@@ -55,8 +55,17 @@ pub struct Config {
     pub static_dir: PathBuf,
     pub llm: LlmDefaults,
     pub billing: Billing,
-    /// Empty disables the admin endpoints entirely (404, no hint they exist).
+    /// Empty disables `X-Admin-Key` header auth (admin User role via `ADMIN_EMAILS` still works).
     pub admin_key: String,
+    /// Comma-separated emails automatically elevated to `admin` role.
+    pub admin_emails: Vec<String>,
+}
+
+impl Config {
+    pub fn is_admin_email(&self, email: &str) -> bool {
+        let normalized = crate::auth::normalize_email(email);
+        !normalized.is_empty() && self.admin_emails.iter().any(|e| e == &normalized)
+    }
 }
 
 fn load_env_files() {
@@ -111,11 +120,18 @@ impl Config {
         let data_dir = PathBuf::from(env_or("DATA_DIR", "./data"));
         let static_dir = PathBuf::from(env_or("KRAFPRD_STATIC_DIR", "crates/app/dist"));
 
+        let admin_emails = env_or("ADMIN_EMAILS", "")
+            .split(',')
+            .map(crate::auth::normalize_email)
+            .filter(|s| !s.is_empty())
+            .collect();
+
         Self {
             port,
             data_dir,
             static_dir,
             admin_key: env_or("ADMIN_KEY", ""),
+            admin_emails,
             billing: Billing {
                 secret_key: env_or("STRIPE_SECRET_KEY", ""),
                 webhook_secret: env_or("STRIPE_WEBHOOK_SECRET", ""),

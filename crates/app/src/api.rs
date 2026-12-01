@@ -76,6 +76,52 @@ pub async fn get_dashboard() -> Result<DashboardData, String> {
     get("/dashboard").await
 }
 
+pub async fn get_admin_analytics() -> Result<AdminAnalytics, String> {
+    get("/admin/analytics").await
+}
+
+pub async fn list_admin_users(query: &str) -> Result<Vec<AdminUserSummary>, String> {
+    let q = query.trim();
+    let path = if q.is_empty() {
+        "/admin/users".to_string()
+    } else {
+        format!(
+            "/admin/users?q={}",
+            js_sys::encode_uri_component(q)
+                .as_string()
+                .unwrap_or_default()
+        )
+    };
+    let res: AdminUsersResponse = get(&path).await?;
+    Ok(res.users)
+}
+
+pub async fn update_admin_user_tier(
+    user_id: &str,
+    tier: &str,
+) -> Result<AdminUserSummary, String> {
+    let res: AdminUpdateUserResponse = patch(
+        &format!("/admin/users/{user_id}/tier"),
+        &serde_json::json!({ "tier": tier }),
+    )
+    .await?;
+    Ok(res.user)
+}
+
+pub async fn get_admin_settings() -> Result<i64, String> {
+    let res: AdminSettingsResponse = get("/admin/settings").await?;
+    Ok(res.free_prd_limit)
+}
+
+pub async fn update_admin_free_prd_limit(limit: i64) -> Result<i64, String> {
+    let res: AdminSettingsResponse = put(
+        "/admin/settings",
+        &serde_json::json!({ "freePrdLimit": limit }),
+    )
+    .await?;
+    Ok(res.free_prd_limit)
+}
+
 pub async fn create_subscription_checkout() -> Result<String, String> {
     let value: Value = post("/billing/subscribe", &serde_json::json!({})).await?;
     value
