@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::error::{AppError, AppResult};
+use crate::model::UserRow;
 
 pub const FEATURES: [&str; 3] = ["handoff", "prd_bundle", "both"];
 
@@ -14,6 +15,106 @@ fn unavailable() -> AppError {
         "Pembayaran belum dikonfigurasi / Payments are not configured",
     )
     .with_code("BILLING_DISABLED")
+}
+
+async fn post_stripe_form(
+    http: &reqwest::Client,
+    config: &Config,
+    path: &str,
+    form: &[(&str, String)],
+) -> AppResult<Value> {
+    let base = if config.billing.api_base.is_empty() {
+        "https://api.stripe.com/v1"
+    } else {
+        config.billing.api_base.as_str()
+    };
+    let response = http
+        .post(format!("{base}{path}"))
+        .bearer_auth(&config.billing.secret_key)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(urlencode(form))
+        .send()
+        .await?;
+
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        tracing::error!(%status, body = %body, path, "stripe request failed");
+        return Err(AppError::upstream(
+            "Stripe menolak permintaan pembayaran / Stripe rejected the billing request",
+        ));
+    }
+    Ok(body)
+}
+
+/// Creates a recurring RM 12/month Subscription Checkout Session and returns its hosted URL.
+pub async fn create_subscription_checkout_session(
+    http: &reqwest::Client,
+    config: &Config,
+    user: &UserRow,
+) -> AppResult<String> {
+    if !config.billing.subscription_enabled() {
+        return Err(unavailable());
+    }
+    let origin = &config.billing.origin;
+    let mut form = vec![
+        ("mode", "subscription".to_string()),
+        (
+            "line_items[0][price]",
+            config.billing.price_subscription.clone(),
+        ),
+        ("line_items[0][quantity]", "1".to_string()),
+        ("client_reference_id", user.id.clone()),
+        ("metadata[user_id]", user.id.clone()),
+        ("subscription_data[metadata][user_id]", user.id.clone()),
+        (
+            "success_url",
+            format!("{origin}/dashboard?checkout=success"),
+        ),
+        (
+            "cancel_url",
+            format!("{origin}/dashboard?checkout=canceled"),
+        ),
+    ];
+    if let Some(ref cid) = user.stripe_customer_id {
+        if !cid.is_empty() {
+            form.push(("customer", cid.clone()));
+        } else {
+            form.push(("customer_email", user.email.clone()));
+        }
+    } else {
+        form.push(("customer_email", user.email.clone()));
+    }
+
+    let body = post_stripe_form(http, config, "/checkout/sessions", &form).await?;
+    body.get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| AppError::upstream("Stripe tidak memulangkan URL / Stripe returned no URL"))
+}
+
+/// Creates a Stripe Customer Portal session for an existing Stripe customer.
+pub async fn create_portal_session(
+    http: &reqwest::Client,
+    config: &Config,
+    customer_id: &str,
+) -> AppResult<String> {
+    if !config.billing.enabled() {
+        return Err(unavailable());
+    }
+    let origin = &config.billing.origin;
+    let form = [
+        ("customer", customer_id.to_string()),
+        ("return_url", format!("{origin}/dashboard")),
+    ];
+    let body = post_stripe_form(http, config, "/billing_portal/sessions", &form).await?;
+    body.get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| AppError::upstream("Stripe tidak memulangkan URL / Stripe returned no URL"))
 }
 
 /// Creates a Checkout Session and returns its hosted URL.
@@ -122,13 +223,13 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// HMAC-SHA256 per RFC 2104 (single-block key path is all Stripe keys need,
 /// but long keys are hashed first as the RFC requires).
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > 64 {
         block[..32].copy_from_slice(&sha256(key));

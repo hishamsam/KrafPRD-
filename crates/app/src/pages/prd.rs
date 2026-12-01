@@ -40,6 +40,8 @@ pub fn PrdStep() -> impl IntoView {
     // highest `## <n>.` seen gives a cheap, honest estimate with no server
     // changes.
     let progress = RwSignal::new(0u32);
+    let quota_locked = RwSignal::new(false);
+    let upgrade_busy = RwSignal::new(false);
     let generating_tasks = RwSignal::new(false);
     let job = RwSignal::new(Option::<GenerateJob>::None);
     // Feature stages of task generation, surfaced as a percentage. The server
@@ -169,12 +171,22 @@ pub fn PrdStep() -> impl IntoView {
                 })
                 .await;
                 match result {
-                    Ok(full) => content.set(full),
+                    Ok(full) => {
+                        quota_locked.set(false);
+                        content.set(full);
+                    }
                     Err(message) => {
                         if !buffer.is_empty() {
                             content.set(buffer);
                         }
-                        error.set(Some(message));
+                        if crate::api::is_quota_exceeded_error(&message) {
+                            quota_locked.set(true);
+                            error.set(Some(
+                                crate::api::strip_quota_prefix(&message).to_string(),
+                            ));
+                        } else {
+                            error.set(Some(message));
+                        }
                     }
                 }
                 watchdog_tick.forget();
@@ -907,6 +919,50 @@ pub fn PrdStep() -> impl IntoView {
                         </button>
                     </div>
                 </div>
+
+                {move || quota_locked.get().then(|| view! {
+                    <div class="quota-lock-card" role="region" aria-label=move || strings(lang.get()).prd_quota_lock_title>
+                        <div class="quota-lock-copy">
+                            <strong>{move || strings(lang.get()).prd_quota_lock_title}</strong>
+                            <p class="muted small">{move || strings(lang.get()).prd_quota_lock_body}</p>
+                        </div>
+                        <div class="quota-lock-actions">
+                            <button
+                                type="button"
+                                class="btn primary sm"
+                                disabled=move || upgrade_busy.get()
+                                on:click=move |_| {
+                                    if store.user.get_untracked().is_none() {
+                                        store.auth_open.set(true);
+                                        return;
+                                    }
+                                    upgrade_busy.set(true);
+                                    leptos::task::spawn_local(async move {
+                                        match crate::api::create_subscription_checkout().await {
+                                            Ok(url) => {
+                                                if let Some(w) = web_sys::window() {
+                                                    let _ = w.location().set_href(&url);
+                                                }
+                                            }
+                                            Err(msg) => store.notify(msg),
+                                        }
+                                        upgrade_busy.set(false);
+                                    });
+                                }
+                            >
+                                <Icon name="sparkles" size=15/>
+                                {move || if upgrade_busy.get() {
+                                    strings(lang.get()).common_loading
+                                } else {
+                                    strings(lang.get()).dash_upgrade_cta
+                                }}
+                            </button>
+                            <a class="btn ghost sm" href="/dashboard">
+                                {move || strings(lang.get()).nav_dashboard}
+                            </a>
+                        </div>
+                    </div>
+                })}
 
                 {move || error.get().map(|message| view! { <ErrorAlert message=message/> })}
 

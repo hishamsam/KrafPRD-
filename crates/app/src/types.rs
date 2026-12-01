@@ -129,6 +129,34 @@ pub struct AuthResponse {
     pub user: AuthUser,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardPlanSummary {
+    pub id: String,
+    pub title: Option<String>,
+    pub idea: String,
+    pub language: String,
+    pub status: String,
+    pub document_count: i64,
+    pub latest_version: Option<i64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardData {
+    pub user: AuthUser,
+    pub effective_tier: String,
+    pub is_premium: bool,
+    pub free_prd_limit: i64,
+    pub prd_generations_used: i64,
+    pub remaining_free_prds: Option<i64>,
+    pub payments_enabled: bool,
+    pub has_stripe_customer: bool,
+    pub plans: Vec<DashboardPlanSummary>,
+}
+
 impl ByomConfig {
     /// Trims whitespace and normalizes user-entered connection fields.
     pub fn normalized(mut self) -> Self {

@@ -14,21 +14,27 @@ pub struct LlmDefaults {
     pub configured: bool,
 }
 
-/// One-time checkout for a paid artefact. All fields optional: when unset the
+/// Stripe billing configuration. All fields optional: when unset the
 /// paywall degrades to "payments unavailable" and the free flow is untouched.
 #[derive(Debug, Clone, Default)]
 pub struct Billing {
     pub secret_key: String,
     pub webhook_secret: String,
+    pub price_subscription: String,
     pub price_handoff: String,
     pub price_prd_bundle: String,
     pub price_both: String,
     pub origin: String,
+    pub api_base: String,
 }
 
 impl Billing {
     pub fn enabled(&self) -> bool {
         !self.secret_key.is_empty() && !self.webhook_secret.is_empty()
+    }
+
+    pub fn subscription_enabled(&self) -> bool {
+        self.enabled() && !self.price_subscription.is_empty()
     }
 
     pub fn price_for(&self, feature: &str) -> Option<&str> {
@@ -113,10 +119,15 @@ impl Config {
             billing: Billing {
                 secret_key: env_or("STRIPE_SECRET_KEY", ""),
                 webhook_secret: env_or("STRIPE_WEBHOOK_SECRET", ""),
+                price_subscription: env_or("STRIPE_PRICE_SUBSCRIPTION", ""),
                 price_handoff: env_or("STRIPE_PRICE_HANDOFF", ""),
                 price_prd_bundle: env_or("STRIPE_PRICE_PRD_BUNDLE", ""),
                 price_both: env_or("STRIPE_PRICE_BOTH", ""),
                 origin: trim_trailing_slashes(&env_or("APP_ORIGIN", "http://localhost:8787")),
+                api_base: trim_trailing_slashes(&env_or(
+                    "STRIPE_API_BASE",
+                    "https://api.stripe.com/v1",
+                )),
             },
             llm: LlmDefaults {
                 provider,
