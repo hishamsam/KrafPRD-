@@ -5,6 +5,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
+use crate::auth::OptionalAuthUser;
 use crate::db::{self, NewTask, PlanPatch};
 use crate::error::{AppError, AppResult};
 use crate::llm;
@@ -14,7 +15,9 @@ use crate::rag::{self, RagStage};
 use crate::routes::AppState;
 
 use super::tasks::{broadcast_tasks, parse_feature_code_index, strip_feature_code};
-use super::{fallback_title, msg, parse_byom, require_plan, sync_plan_model_meta, PLAN_NOT_FOUND};
+use super::{
+    fallback_title, msg, parse_byom, require_plan_access, sync_plan_model_meta, PLAN_NOT_FOUND,
+};
 
 /* --------------------------- discovery / tech ---------------------------- */
 
@@ -120,11 +123,12 @@ fn normalize_question_items(
 
 pub(super) async fn questions(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
     let follow_up = body.get("followUp").and_then(Value::as_bool).unwrap_or(false);
-    let plan = require_plan(&state, plan_id).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
     let byom = parse_byom(&body)?;
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
     llm::assert_ready(&cfg)?;
@@ -202,10 +206,11 @@ pub(super) async fn questions(
 
 pub(super) async fn recommend_tech(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan(&state, plan_id).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
     let byom = parse_byom(&body)?;
     sync_plan_model_meta(&state, &plan.id, &byom, false).await?;
 
@@ -488,10 +493,11 @@ fn apply_subfeatures_backfill(roadmap: &mut Roadmap, backfill: &Value) {
 
 pub(super) async fn generate_roadmap(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan(&state, plan_id).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
     let byom = parse_byom(&body)?;
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
     llm::assert_ready(&cfg)?;
@@ -613,9 +619,15 @@ pub(super) async fn generate_roadmap(
 
 pub(super) async fn roadmap_status(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
-    let plan = require_plan(&state, query.get("planId").map(String::as_str).unwrap_or("")).await?;
+    let plan = require_plan_access(
+        &state,
+        query.get("planId").map(String::as_str).unwrap_or(""),
+        user.as_ref(),
+    )
+    .await?;
     if plan.roadmap.is_none() {
         return Ok(Json(json!({
             "status": "idle",
@@ -629,10 +641,11 @@ pub(super) async fn roadmap_status(
 
 pub(super) async fn save_roadmap(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Path(plan_id): Path<String>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    let plan = require_plan(&state, &plan_id).await?;
+    let plan = require_plan_access(&state, &plan_id, user.as_ref()).await?;
 
     let prev_features = db::list_features(&state.pool, &plan.id)
         .await?

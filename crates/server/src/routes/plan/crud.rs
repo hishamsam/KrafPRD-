@@ -371,4 +371,86 @@ mod tests {
         state.pool.close().await;
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test]
+    async fn owned_plan_subroutes_enforce_access_control() {
+        let (app, state, dir) = test_app().await;
+        let cookie_a = register_cookie(&app, "subowner@example.com").await;
+        let cookie_b = register_cookie(&app, "subother@example.com").await;
+
+        let create_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/plan/create")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie_a)
+                    .body(Body::from(
+                        json!({ "idea": "Sistem tempahan", "language": "ms" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let create_json: Value =
+            serde_json::from_slice(&to_bytes(create_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let plan_id = create_json["planId"].as_str().unwrap().to_string();
+
+        let checks: Vec<(&str, String, Option<Value>)> = vec![
+            ("GET", format!("/plan/documents?planId={plan_id}"), None),
+            ("GET", format!("/plan/roadmap/status?planId={plan_id}"), None),
+            ("GET", format!("/plan/features/list?planId={plan_id}"), None),
+            ("GET", format!("/plan/tasks/list?planId={plan_id}"), None),
+            ("GET", format!("/plan/generation/status?planId={plan_id}"), None),
+            ("GET", format!("/plan/{plan_id}/agent-handoff"), None),
+            ("GET", format!("/plan/{plan_id}/rag"), None),
+            ("POST", "/plan/save-document".into(), Some(json!({ "planId": plan_id, "content": "# PRD" }))),
+            ("PUT", format!("/plan/{plan_id}/roadmap"), Some(json!({ "title": "R", "features": [] }))),
+            ("PATCH", "/plan/tasks/bulk-status".into(), Some(json!({ "planId": plan_id, "status": "done" }))),
+            ("POST", format!("/plan/{plan_id}/attachments"), Some(json!({ "fileName": "a.txt", "text": "hi" }))),
+            ("POST", "/plan/chat".into(), Some(json!({ "planId": plan_id, "messages": [] }))),
+            ("POST", "/plan/revise".into(), Some(json!({ "planId": plan_id, "instruction": "x" }))),
+            ("POST", "/plan/questions".into(), Some(json!({ "planId": plan_id }))),
+            ("POST", "/plan/tech/recommend".into(), Some(json!({ "planId": plan_id }))),
+            ("POST", "/plan/roadmap/generate".into(), Some(json!({ "planId": plan_id }))),
+            ("POST", format!("/plan/{plan_id}/agent-token"), Some(json!({ "kind": "handoff" }))),
+        ];
+
+        for (method, uri, body_opt) in checks {
+            let make_req = |cookie: Option<&str>| {
+                let mut builder = Request::builder().method(method).uri(&uri);
+                if let Some(c) = cookie {
+                    builder = builder.header(COOKIE, c);
+                }
+                if body_opt.is_some() {
+                    builder = builder.header("content-type", "application/json");
+                }
+                let body = match &body_opt {
+                    Some(v) => Body::from(v.to_string()),
+                    None => Body::empty(),
+                };
+                builder.body(body).unwrap()
+            };
+
+            let unauth = app.clone().oneshot(make_req(None)).await.unwrap();
+            assert_eq!(
+                unauth.status(),
+                StatusCode::UNAUTHORIZED,
+                "expected 401 for unauth {method} {uri}"
+            );
+
+            let other = app.clone().oneshot(make_req(Some(&cookie_b))).await.unwrap();
+            assert_eq!(
+                other.status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for other user {method} {uri}"
+            );
+        }
+
+        state.pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -157,10 +157,8 @@ pub async fn create_portal_session() -> Result<String, String> {
         .ok_or_else(|| strings(current_lang()).err_no_checkout_url.to_string())
 }
 
-async fn parse_error(response: gloo_net::http::Response) -> String {
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    if let Ok(value) = serde_json::from_str::<Value>(&body) {
+fn parse_error_text(status: u16, body: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
         if let Some(message) = value.get("error").and_then(Value::as_str) {
             let is_quota = status == 402
                 || value.get("code").and_then(Value::as_str) == Some("QUOTA_EXCEEDED");
@@ -173,8 +171,14 @@ async fn parse_error(response: gloo_net::http::Response) -> String {
     if body.trim().is_empty() {
         format!("HTTP {status}")
     } else {
-        body
+        body.to_string()
     }
+}
+
+async fn parse_error(response: gloo_net::http::Response) -> String {
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    parse_error_text(status, &body)
 }
 
 async fn decode<T: DeserializeOwned>(response: gloo_net::http::Response) -> Result<T, String> {
@@ -593,22 +597,7 @@ async fn fetch_stream(url: &str, body: &Value) -> Result<StreamHandle, String> {
             .ok()
             .and_then(|value| value.as_string())
             .unwrap_or_default();
-        let message = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| {
-                if text.trim().is_empty() {
-                    format!("HTTP {status}")
-                } else {
-                    text
-                }
-            });
-        return Err(message);
+        return Err(parse_error_text(status, &text));
     }
 
     let body = response

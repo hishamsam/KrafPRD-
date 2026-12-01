@@ -1,32 +1,11 @@
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
 
-use crate::components::{status_label, ErrorAlert, Spinner, TopBar};
-use crate::i18n::{fill, strings};
+use crate::components::{start_subscription_checkout, status_label, ErrorAlert, Spinner, TopBar};
+use crate::i18n::{fill, strings, sub_status_label, tier_label};
 use crate::icons::Icon;
 use crate::store::use_store;
 use crate::types::DashboardData;
-use crate::utils::Lang;
-
-fn tier_label(lang: Lang, tier: &str) -> &'static str {
-    let t = strings(lang);
-    match tier {
-        "subscription" => t.dash_tier_sub,
-        "free_premium" => t.dash_tier_free_premium,
-        _ => t.dash_tier_free,
-    }
-}
-
-fn sub_status_label(lang: Lang, status: &str) -> &'static str {
-    let t = strings(lang);
-    match status {
-        "active" => t.dash_status_active,
-        "trialing" => t.dash_status_trialing,
-        "past_due" => t.dash_status_past_due,
-        "canceled" => t.dash_status_canceled,
-        _ => t.dash_status_inactive,
-    }
-}
 
 fn format_date_short(iso: &str) -> String {
     iso.split('T').next().unwrap_or(iso).to_string()
@@ -78,21 +57,7 @@ pub fn DashboardPage() -> impl IntoView {
     });
 
     let start_subscribe = move |_| {
-        if billing_busy.get_untracked() {
-            return;
-        }
-        billing_busy.set(true);
-        leptos::task::spawn_local(async move {
-            match crate::api::create_subscription_checkout().await {
-                Ok(url) => {
-                    if let Some(w) = web_sys::window() {
-                        let _ = w.location().set_href(&url);
-                    }
-                }
-                Err(e) => store.notify(e),
-            }
-            billing_busy.set(false);
-        });
+        start_subscription_checkout(store, billing_busy);
     };
 
     let open_portal = move |_| {

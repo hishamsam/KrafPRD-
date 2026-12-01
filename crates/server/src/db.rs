@@ -576,6 +576,16 @@ pub async fn replace_tasks(
     Ok(())
 }
 
+pub async fn get_task(pool: &SqlitePool, task_id: &str) -> AppResult<Option<GeneratedTask>> {
+    let row = sqlx::query_as::<_, TaskRow>(
+        "SELECT id, plan_id, feature_id, title, description, status FROM tasks WHERE id = ?",
+    )
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(GeneratedTask::from))
+}
+
 pub async fn set_task_status(
     pool: &SqlitePool,
     task_id: &str,
@@ -591,13 +601,7 @@ pub async fn set_task_status(
         .execute(pool)
         .await?;
 
-    let row = sqlx::query_as::<_, TaskRow>(
-        "SELECT id, plan_id, feature_id, title, description, status FROM tasks WHERE id = ?",
-    )
-    .bind(task_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(GeneratedTask::from))
+    get_task(pool, task_id).await
 }
 
 /* ------------------------------ attachments ------------------------------ */
@@ -1124,12 +1128,18 @@ pub async fn create_user(
         .ok_or_else(|| AppError::internal("User disappeared after insert"))
 }
 
+macro_rules! select_user_cols {
+    () => {
+        "id, email, password_hash, role, tier_override, subscription_status, stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at"
+    };
+}
+
 pub async fn find_user_by_email(pool: &SqlitePool, email: &str) -> AppResult<Option<UserRow>> {
-    let row = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, role, tier_override, subscription_status,
-                stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
-         FROM users WHERE email = ?",
-    )
+    let row = sqlx::query_as::<_, UserRow>(concat!(
+        "SELECT ",
+        select_user_cols!(),
+        " FROM users WHERE email = ?"
+    ))
     .bind(email)
     .fetch_optional(pool)
     .await?;
@@ -1137,11 +1147,11 @@ pub async fn find_user_by_email(pool: &SqlitePool, email: &str) -> AppResult<Opt
 }
 
 pub async fn find_user_by_id(pool: &SqlitePool, id: &str) -> AppResult<Option<UserRow>> {
-    let row = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, role, tier_override, subscription_status,
-                stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
-         FROM users WHERE id = ?",
-    )
+    let row = sqlx::query_as::<_, UserRow>(concat!(
+        "SELECT ",
+        select_user_cols!(),
+        " FROM users WHERE id = ?"
+    ))
     .bind(id)
     .fetch_optional(pool)
     .await?;
@@ -1171,13 +1181,11 @@ pub async fn find_session_user(
     token_hash: &str,
     now_iso_str: &str,
 ) -> AppResult<Option<UserRow>> {
-    let row = sqlx::query_as::<_, UserRow>(
-        "SELECT u.id, u.email, u.password_hash, u.role, u.tier_override, u.subscription_status,
-                u.stripe_customer_id, u.current_period_end, u.prd_generations_used, u.created_at, u.updated_at
-         FROM sessions s
-         JOIN users u ON u.id = s.user_id
-         WHERE s.id = ? AND s.expires_at > ?",
-    )
+    let row = sqlx::query_as::<_, UserRow>(concat!(
+        "SELECT ",
+        select_user_cols!(),
+        " FROM users WHERE id = (SELECT user_id FROM sessions WHERE id = ? AND expires_at > ?)"
+    ))
     .bind(token_hash)
     .bind(now_iso_str)
     .fetch_optional(pool)
@@ -1228,11 +1236,11 @@ pub async fn find_user_by_stripe_customer(
     pool: &SqlitePool,
     customer_id: &str,
 ) -> AppResult<Option<UserRow>> {
-    let row = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, role, tier_override, subscription_status,
-                stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
-         FROM users WHERE stripe_customer_id = ?",
-    )
+    let row = sqlx::query_as::<_, UserRow>(concat!(
+        "SELECT ",
+        select_user_cols!(),
+        " FROM users WHERE stripe_customer_id = ?"
+    ))
     .bind(customer_id)
     .fetch_optional(pool)
     .await?;
@@ -1303,27 +1311,22 @@ pub async fn list_users_admin(
     let rows = match query.map(str::trim).filter(|q| !q.is_empty()) {
         Some(q) => {
             let pattern = format!("%{}%", q.to_lowercase());
-            sqlx::query_as::<_, UserRow>(
-                "SELECT id, email, password_hash, role, tier_override, subscription_status,
-                        stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
-                 FROM users
-                 WHERE LOWER(email) LIKE ?
-                 ORDER BY created_at DESC
-                 LIMIT ?",
-            )
+            sqlx::query_as::<_, UserRow>(concat!(
+                "SELECT ",
+                select_user_cols!(),
+                " FROM users WHERE LOWER(email) LIKE ? ORDER BY created_at DESC LIMIT ?"
+            ))
             .bind(pattern)
             .bind(clamped)
             .fetch_all(pool)
             .await?
         }
         None => {
-            sqlx::query_as::<_, UserRow>(
-                "SELECT id, email, password_hash, role, tier_override, subscription_status,
-                        stripe_customer_id, current_period_end, prd_generations_used, created_at, updated_at
-                 FROM users
-                 ORDER BY created_at DESC
-                 LIMIT ?",
-            )
+            sqlx::query_as::<_, UserRow>(concat!(
+                "SELECT ",
+                select_user_cols!(),
+                " FROM users ORDER BY created_at DESC LIMIT ?"
+            ))
             .bind(clamped)
             .fetch_all(pool)
             .await?

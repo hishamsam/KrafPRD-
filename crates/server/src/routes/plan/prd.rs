@@ -18,7 +18,9 @@ use crate::prompts;
 use crate::rag::{self, RagStage};
 use crate::routes::AppState;
 
-use super::{check_plan_access, msg, parse_byom, require_plan, sync_plan_model_meta};
+use super::{
+    check_plan_access, msg, parse_byom, require_plan, require_plan_access, sync_plan_model_meta,
+};
 
 /* ----------------------------- sanitization ------------------------------ */
 
@@ -617,10 +619,11 @@ fn value_parts_to_text(content: Option<&Value>) -> String {
 
 pub(super) async fn chat_revise(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan(&state, plan_id).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
     let byom = parse_byom(&body)?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
@@ -747,10 +750,11 @@ pub(super) async fn chat_revise(
 
 pub(super) async fn revise(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan(&state, plan_id).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
     let byom = parse_byom(&body)?;
     sync_plan_model_meta(&state, &plan.id, &byom, true).await?;
 
@@ -799,10 +803,11 @@ pub(super) async fn revise(
 
 pub(super) async fn save_document(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan(&state, plan_id).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
     let content = body.get("content").and_then(Value::as_str).unwrap_or("");
     let documents = db::save_document(&state.pool, plan_id, content).await?;
     if let Ok(attachments) = db::list_attachments(&state.pool, plan_id).await {
@@ -822,11 +827,14 @@ pub(super) async fn save_document(
 
 pub(super) async fn list_documents(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
-    let documents =
-        db::list_documents(&state.pool, query.get("planId").map(String::as_str).unwrap_or(""))
-            .await?;
+    let plan_id = query.get("planId").map(String::as_str).unwrap_or("");
+    if let Some(plan) = db::get_plan(&state.pool, plan_id).await? {
+        check_plan_access(&plan, user.as_ref())?;
+    }
+    let documents = db::list_documents(&state.pool, plan_id).await?;
     Ok(Json(json!({ "documents": documents })))
 }
 

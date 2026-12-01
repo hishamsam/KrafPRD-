@@ -76,6 +76,16 @@ pub(super) async fn require_plan(state: &AppState, plan_id: &str) -> AppResult<P
         .ok_or_else(|| AppError::not_found(PLAN_NOT_FOUND))
 }
 
+pub(super) async fn require_plan_access(
+    state: &AppState,
+    plan_id: &str,
+    user: Option<&crate::model::UserRow>,
+) -> AppResult<Plan> {
+    let plan = require_plan(state, plan_id).await?;
+    check_plan_access(&plan, user)?;
+    Ok(plan)
+}
+
 pub(super) fn check_plan_access(
     plan: &Plan,
     user: Option<&crate::model::UserRow>,

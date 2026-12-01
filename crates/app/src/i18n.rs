@@ -349,12 +349,33 @@ define_strings! {
     admin_grant_premium: "Beri Premium Percuma" / "Grant Free Premium",
     admin_revoke_premium: "Tukar ke Percuma" / "Set to Free",
     admin_tier_updated: "Tahap pengguna dikemas kini." / "User tier updated.",
+    role_admin: "Pentadbir" / "Admin",
 }
 
 pub fn strings(lang: Lang) -> &'static T {
     match lang {
         Lang::Ms => &MS,
         Lang::En => &EN,
+    }
+}
+
+pub fn tier_label(lang: Lang, tier: &str) -> &'static str {
+    let t = strings(lang);
+    match tier {
+        "subscription" => t.dash_tier_sub,
+        "free_premium" => t.dash_tier_free_premium,
+        _ => t.dash_tier_free,
+    }
+}
+
+pub fn sub_status_label(lang: Lang, status: &str) -> &'static str {
+    let t = strings(lang);
+    match status {
+        "active" => t.dash_status_active,
+        "trialing" => t.dash_status_trialing,
+        "past_due" => t.dash_status_past_due,
+        "canceled" => t.dash_status_canceled,
+        _ => t.dash_status_inactive,
     }
 }
 

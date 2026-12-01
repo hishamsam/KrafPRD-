@@ -11,7 +11,7 @@ use crate::model::{GeneratedTask, Plan};
 use crate::routes::AppState;
 
 use super::blueprint::build_roadmap_mermaid;
-use super::require_plan;
+use super::require_plan_access;
 
 pub(super) async fn agent_handoff(
     State(state): State<AppState>,
@@ -20,7 +20,7 @@ pub(super) async fn agent_handoff(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
-    let plan = require_plan(&state, &plan_id).await?;
+    let plan = require_plan_access(&state, &plan_id, user.as_ref()).await?;
     let latest = db::latest_document(&state.pool, &plan.id).await?;
     let features = db::list_features(&state.pool, &plan.id).await?;
     let feature_map: HashMap<String, String> =
