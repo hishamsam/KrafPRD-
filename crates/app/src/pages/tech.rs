@@ -2,48 +2,12 @@ use leptos::prelude::*;
 use serde_json::json;
 
 use crate::components::*;
-use crate::i18n::{fill, strings};
+use crate::i18n::{fill, strings, TECH_LAYERS};
 use crate::icons::Icon;
 use crate::pages::wizard::{save_and_goto, use_plan, StepperFooter};
 use crate::store::use_store;
 use crate::types::*;
 use crate::utils::*;
-
-// (key, icon, ms label, en label, ms desc, en desc)
-const LAYERS: [(&str, &'static str, &str, &str, &str, &str); 4] = [
-    (
-        "frontend",
-        "layout",
-        "Frontend",
-        "Frontend",
-        "Antaramuka pengguna, penghalaan & pengalaman interaktif",
-        "UI framework, routing & client state",
-    ),
-    (
-        "backend",
-        "server",
-        "Backend",
-        "Backend",
-        "API, logik perniagaan, pengesahan & kerja latar",
-        "REST/RPC API, business rules, auth & jobs",
-    ),
-    (
-        "database",
-        "database",
-        "Pangkalan Data",
-        "Database",
-        "Storan berstruktur, transaksi ACID, indeks & carian",
-        "Primary storage, relational integrity & queries",
-    ),
-    (
-        "deployment",
-        "cloud",
-        "Deployment",
-        "Deployment",
-        "Pengehosan produksi, CI/CD & kebolehskalaan",
-        "Cloud hosting, containers & runtime platform",
-    ),
-];
 
 fn options_for(key: &str) -> &'static [&'static str] {
     match key {
@@ -183,9 +147,15 @@ pub fn TechStep() -> impl IntoView {
     });
 
     let layer_views = move || {
-        LAYERS
+        TECH_LAYERS
             .into_iter()
-            .map(|(key, icon_name, ms, en, ms_desc, en_desc)| {
+            .map(|layer| {
+                let key = layer.key;
+                let icon_name = layer.icon;
+                let ms = layer.ms_label;
+                let en = layer.en_label;
+                let ms_desc = layer.ms_desc;
+                let en_desc = layer.en_desc;
                 let key_owned = key.to_string();
                 let value = Memo::new(move |_| {
                     let stack = stack.get();
@@ -245,9 +215,13 @@ pub fn TechStep() -> impl IntoView {
 
     let summary_pills = move || {
         let current = stack.get();
-        LAYERS
+        TECH_LAYERS
             .into_iter()
-            .map(|(key, icon_name, ms, en, _, _)| {
+            .map(|layer| {
+                let key = layer.key;
+                let icon_name = layer.icon;
+                let ms = layer.ms_label;
+                let en = layer.en_label;
                 let val = clean_tech_value(match key {
                     "frontend" => current.frontend.as_str(),
                     "backend" => current.backend.as_str(),
