@@ -109,6 +109,16 @@ pub fn TopBar(
                         <Icon name="chevron-down" size=14/>
                     </button>
 
+                    <button
+                        class="auth-pill"
+                        on:click=move |_| store.auth_open.set(true)
+                    >
+                        {move || match store.user.get() {
+                            Some(u) => u.email,
+                            None => strings(lang.get()).auth_sign_in.to_string(),
+                        }}
+                    </button>
+
                     <span class="topbar-divider" aria-hidden="true"></span>
 
                     <div class="topbar-util-group">
@@ -371,6 +381,12 @@ pub fn ByomDrawer() -> impl IntoView {
         >
             <p class="muted small">{move || strings(lang.get()).byom_subtitle}</p>
 
+            <Show when=move || store.byom_expired.get()>
+                <p class="test-fail byom-expired-banner" role="alert">
+                    {move || strings(lang.get()).byom_key_expired}
+                </p>
+            </Show>
+
             <label class="field">
                 <span>{move || strings(lang.get()).byom_provider}</span>
                 <select prop:value=move || draft.get().provider on:change=on_provider>
@@ -471,6 +487,164 @@ pub fn ByomDrawer() -> impl IntoView {
                     {move || strings(lang.get()).byom_save}
                 </button>
             </div>
+        </ModalShell>
+    }
+}
+
+/* ------------------------------- auth modal ------------------------------ */
+
+#[component]
+pub fn AuthModal() -> impl IntoView {
+    let store = use_store();
+    let lang = store.lang;
+    let mode_register = RwSignal::new(false);
+    let email = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let error_msg = RwSignal::new(Option::<String>::None);
+
+    Effect::new(move |_| {
+        if store.auth_open.get() {
+            error_msg.set(None);
+        }
+    });
+
+    let submit = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        let email_val = email.get_untracked().trim().to_string();
+        let pass_val = password.get_untracked();
+        let is_register = mode_register.get_untracked();
+        busy.set(true);
+        error_msg.set(None);
+
+        leptos::task::spawn_local(async move {
+            let res = if is_register {
+                crate::api::auth_register(&email_val, &pass_val).await
+            } else {
+                crate::api::auth_login(&email_val, &pass_val).await
+            };
+            match res {
+                Ok(auth) => {
+                    store.user.set(Some(auth.user));
+                    password.set(String::new());
+                    store.auth_open.set(false);
+                    store.notify(strings(store.lang.get_untracked()).auth_welcome);
+                }
+                Err(err) => {
+                    error_msg.set(Some(err));
+                }
+            }
+            busy.set(false);
+        });
+    };
+
+    let sign_out = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        leptos::task::spawn_local(async move {
+            let _ = crate::api::auth_logout().await;
+            store.user.set(None);
+            store.auth_open.set(false);
+            store.notify(strings(store.lang.get_untracked()).auth_signed_out);
+            busy.set(false);
+        });
+    };
+
+    view! {
+        <ModalShell
+            open=Signal::derive(move || store.auth_open.get())
+            on_close=Callback::new(move |_| store.auth_open.set(false))
+            title=Signal::derive(move || strings(lang.get()).auth_modal_title.to_string())
+        >
+            {move || match store.user.get() {
+                Some(u) => view! {
+                    <div class="auth-account-box">
+                        <p class="muted small">{move || strings(lang.get()).auth_signed_in_as}</p>
+                        <p class="auth-account-email"><strong>{u.email}</strong></p>
+                        <div class="modal-actions">
+                            <button class="btn ghost" on:click=sign_out disabled=move || busy.get()>
+                                {move || strings(lang.get()).auth_sign_out}
+                            </button>
+                        </div>
+                    </div>
+                }.into_any(),
+                None => view! {
+                    <p class="muted small">{move || strings(lang.get()).auth_modal_subtitle}</p>
+                    <div class="auth-tabs" role="tablist">
+                        <button
+                            type="button"
+                            class=move || if !mode_register.get() { "btn small primary" } else { "btn small ghost" }
+                            on:click=move |_| {
+                                mode_register.set(false);
+                                error_msg.set(None);
+                            }
+                        >
+                            {move || strings(lang.get()).auth_sign_in}
+                        </button>
+                        <button
+                            type="button"
+                            class=move || if mode_register.get() { "btn small primary" } else { "btn small ghost" }
+                            on:click=move |_| {
+                                mode_register.set(true);
+                                error_msg.set(None);
+                            }
+                        >
+                            {move || strings(lang.get()).auth_register}
+                        </button>
+                    </div>
+
+                    <form on:submit=submit>
+                        <label class="field">
+                            <span>{move || strings(lang.get()).auth_email}</span>
+                            <input
+                                class="mono-input"
+                                type="email"
+                                required=true
+                                autocomplete="email"
+                                prop:value=move || email.get()
+                                on:input=move |ev| email.set(target_value(&ev))
+                            />
+                        </label>
+                        <label class="field">
+                            <span>{move || strings(lang.get()).auth_password}</span>
+                            <input
+                                class="mono-input"
+                                type="password"
+                                required=true
+                                autocomplete=move || if mode_register.get() { "new-password" } else { "current-password" }
+                                placeholder=move || if mode_register.get() {
+                                    strings(lang.get()).auth_password_hint
+                                } else {
+                                    ""
+                                }
+                                prop:value=move || password.get()
+                                on:input=move |ev| password.set(target_value(&ev))
+                            />
+                        </label>
+
+                        {move || error_msg.get().map(|err| view! {
+                            <p class="test-fail" role="alert">{err}</p>
+                        })}
+
+                        <div class="modal-actions">
+                            <button class="btn primary" type="submit" disabled=move || busy.get()>
+                                {move || if busy.get() {
+                                    strings(lang.get()).auth_submitting.to_string()
+                                } else if mode_register.get() {
+                                    strings(lang.get()).auth_register.to_string()
+                                } else {
+                                    strings(lang.get()).auth_sign_in.to_string()
+                                }}
+                            </button>
+                        </div>
+                    </form>
+                }.into_any(),
+            }}
         </ModalShell>
     }
 }

@@ -137,6 +137,23 @@ pub async fn list_providers() -> Result<ProvidersResponse, String> {
     get("/llm/providers").await
 }
 
+pub async fn auth_me() -> Result<AuthMeResponse, String> {
+    get("/auth/me").await
+}
+
+pub async fn auth_register(email: &str, password: &str) -> Result<AuthResponse, String> {
+    post("/auth/register", &serde_json::json!({ "email": email, "password": password })).await
+}
+
+pub async fn auth_login(email: &str, password: &str) -> Result<AuthResponse, String> {
+    post("/auth/login", &serde_json::json!({ "email": email, "password": password })).await
+}
+
+pub async fn auth_logout() -> Result<(), String> {
+    let _: Value = post("/auth/logout", &serde_json::json!({})).await?;
+    Ok(())
+}
+
 pub async fn sync_active_model(meta: &ActiveModelMeta) -> Result<(), String> {
     let body = serde_json::to_value(meta).map_err(|e| e.to_string())?;
     let _: Value = post("/llm/active", &body).await?;

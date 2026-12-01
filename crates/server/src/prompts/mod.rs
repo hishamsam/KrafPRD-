@@ -42,6 +42,7 @@ mod tests {
             roadmap: None,
             model_provider: None,
             model_name: None,
+            user_id: None,
             workspace_id: None,
             workspace_name: None,
             generated_prd: None,

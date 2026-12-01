@@ -14,10 +14,13 @@ pub struct AppStore {
     pub lang: RwSignal<Lang>,
     pub theme: RwSignal<Theme>,
     pub byom: RwSignal<ByomConfig>,
+    pub byom_expired: RwSignal<bool>,
     pub providers: RwSignal<Vec<ProviderPreset>>,
     pub server_default: RwSignal<Option<ServerDefault>>,
     pub drawer_open: RwSignal<bool>,
     pub history_open: RwSignal<bool>,
+    pub auth_open: RwSignal<bool>,
+    pub user: RwSignal<Option<AuthUser>>,
     pub toast: RwSignal<Option<String>>,
 }
 
@@ -30,24 +33,55 @@ impl AppStore {
         };
         apply_theme(theme);
 
+        let now_ms = js_sys::Date::now();
+        let mut was_expired = false;
         let byom = storage_get(BYOM_KEY)
             .and_then(|raw| serde_json::from_str::<ByomConfig>(&raw).ok())
             .map(|mut config| {
                 config.use_server_default = false;
-                config
+                let (cleaned, expired) = clear_expired_byom(config, now_ms);
+                if expired {
+                    was_expired = true;
+                    if let Ok(raw) = serde_json::to_string(&cleaned) {
+                        storage_set(BYOM_KEY, &raw);
+                    }
+                }
+                cleaned
             })
             .unwrap_or_default();
 
-        Self {
+        let store = Self {
             lang: RwSignal::new(lang),
             theme: RwSignal::new(theme),
             byom: RwSignal::new(byom),
+            byom_expired: RwSignal::new(was_expired),
             providers: RwSignal::new(Vec::new()),
             server_default: RwSignal::new(None),
             drawer_open: RwSignal::new(false),
             history_open: RwSignal::new(false),
+            auth_open: RwSignal::new(false),
+            user: RwSignal::new(None),
             toast: RwSignal::new(None),
+        };
+        if was_expired {
+            store.notify(strings(lang).byom_key_expired);
         }
+        store
+    }
+
+    pub fn expire_byom_if_stale(&self) -> bool {
+        let current = self.byom.get_untracked();
+        let (cleaned, expired) = clear_expired_byom(current, js_sys::Date::now());
+        if !expired {
+            return false;
+        }
+        self.byom.set(cleaned.clone());
+        self.byom_expired.set(true);
+        if let Ok(raw) = serde_json::to_string(&cleaned) {
+            storage_set(BYOM_KEY, &raw);
+        }
+        self.notify(strings(self.lang.get_untracked()).byom_key_expired);
+        true
     }
 
     #[allow(dead_code)]
@@ -65,6 +99,7 @@ impl AppStore {
     }
 
     pub fn effective_byom(&self) -> ByomConfig {
+        let _ = self.expire_byom_if_stale();
         let cfg = self.byom.get_untracked().normalized();
         if cfg.is_configured() {
             return cfg;
@@ -84,17 +119,21 @@ impl AppStore {
     }
 
     pub fn ensure_llm_ready(&self) -> bool {
-        if self.byom.get_untracked().is_configured()
-            || self
-                .server_default
-                .get_untracked()
-                .map(|s| s.configured)
-                .unwrap_or(false)
+        let stale = self.expire_byom_if_stale();
+        if !stale
+            && (self.byom.get_untracked().is_configured()
+                || self
+                    .server_default
+                    .get_untracked()
+                    .map(|s| s.configured)
+                    .unwrap_or(false))
         {
             return true;
         }
         self.drawer_open.set(true);
-        self.notify(strings(self.lang.get_untracked()).home_byom_missing);
+        if !stale {
+            self.notify(strings(self.lang.get_untracked()).home_byom_missing);
+        }
         false
     }
 
@@ -134,7 +173,13 @@ impl AppStore {
     }
 
     pub fn save_byom(&self, config: ByomConfig) {
-        let normalized = config.normalized();
+        let mut normalized = config.normalized();
+        normalized.saved_at = if normalized.api_key.is_empty() {
+            None
+        } else {
+            Some(js_sys::Date::now())
+        };
+        self.byom_expired.set(false);
         self.byom.set(normalized.clone());
         if let Ok(raw) = serde_json::to_string(&normalized) {
             storage_set(BYOM_KEY, &raw);
@@ -180,6 +225,15 @@ impl AppStore {
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| "BYOM".into())
         }
+    }
+
+    pub fn load_session(&self) {
+        let user = self.user;
+        leptos::task::spawn_local(async move {
+            if let Ok(resp) = crate::api::auth_me().await {
+                user.set(resp.user);
+            }
+        });
     }
 
     pub fn load_providers(&self) {
