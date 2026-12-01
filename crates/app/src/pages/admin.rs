@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use leptos_router::hooks::use_navigate;
 use wasm_bindgen::{prelude::Closure, JsCast};
 
 use crate::components::{ErrorAlert, Spinner, TopBar};
@@ -11,6 +12,7 @@ use crate::types::{AdminAnalytics, AdminUserSummary, ManualPaymentConfig, Manual
 pub fn AdminPage() -> impl IntoView {
     let store = use_store();
     let lang = store.lang;
+    let navigate = use_navigate();
 
     let analytics: RwSignal<Option<AdminAnalytics>> = RwSignal::new(None);
     let users: RwSignal<Vec<AdminUserSummary>> = RwSignal::new(Vec::new());
@@ -62,19 +64,28 @@ pub fn AdminPage() -> impl IntoView {
         });
     };
 
-    Effect::new(move |_| {
-        let is_admin = store
-            .user
-            .get()
-            .is_some_and(|u| u.role == "admin");
-        if !is_admin {
-            analytics.set(None);
-            users.set(Vec::new());
-            payments.set(Vec::new());
-            loading.set(false);
-            return;
+    Effect::new({
+        let navigate = navigate.clone();
+        move |_| {
+            let current = store.user.get();
+            let is_admin = current.as_ref().is_some_and(|u| u.role == "admin");
+            if current.as_ref().is_some_and(|u| u.role != "admin") {
+                analytics.set(None);
+                users.set(Vec::new());
+                payments.set(Vec::new());
+                loading.set(false);
+                navigate("/dashboard", Default::default());
+                return;
+            }
+            if !is_admin {
+                analytics.set(None);
+                users.set(Vec::new());
+                payments.set(Vec::new());
+                loading.set(false);
+                return;
+            }
+            load_all(search_query.get_untracked());
         }
-        load_all(search_query.get_untracked());
     });
 
     let on_search = move |ev: leptos::ev::SubmitEvent| {
@@ -247,12 +258,9 @@ pub fn AdminPage() -> impl IntoView {
                         }.into_any()
                     } else if current.as_ref().is_some_and(|u| u.role != "admin") {
                         view! {
-                            <section class="dashboard-card auth-gate-card">
-                                <p>{move || strings(lang.get()).admin_forbidden}</p>
-                                <a class="btn ghost sm" href="/dashboard">
-                                    {move || strings(lang.get()).admin_back_dashboard}
-                                </a>
-                            </section>
+                            <div class="center-pad">
+                                <Spinner label=strings(lang.get()).common_loading.to_string()/>
+                            </div>
                         }.into_any()
                     } else if loading.get() && analytics.get().is_none() {
                         view! {

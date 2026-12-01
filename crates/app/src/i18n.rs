@@ -322,7 +322,6 @@ define_strings! {
     nav_admin: "Admin" / "Admin",
     admin_title: "Panel Admin" / "Admin Panel",
     admin_subtitle: "Analitik platform, pengurusan tahap pengguna, dan had PRD Percuma." / "Platform analytics, user tier management, and Free Tier PRD limit.",
-    admin_forbidden: "Akses terhad kepada pentadbir sahaja." / "Access restricted to administrators only.",
     admin_back_dashboard: "Kembali ke Papan Pemuka" / "Back to Dashboard",
     admin_analytics_title: "Analitik Platform" / "Platform Analytics",
     admin_stat_total_users: "Jumlah Pengguna" / "Total Users",
