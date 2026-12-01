@@ -368,6 +368,7 @@ code, pre, .mono-input { font-family: var(--mono); }
 .auth-pill {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
   min-height: 36px;
   padding: 5px 12px;
   border-radius: 999px;
@@ -382,6 +383,8 @@ code, pre, .mono-input { font-family: var(--mono); }
 }
 
 .auth-pill-label {
+  display: block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3053,7 +3056,7 @@ textarea.inline-input {
   .outline-rail { display: none; }
 }
 
-@media (max-width: 1240px) {
+@media (max-width: 1380px) {
   .topbar-inner { flex-wrap: wrap; row-gap: 8px; }
   .step-rail {
     order: 3;
