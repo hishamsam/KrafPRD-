@@ -12,11 +12,12 @@ use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes};
 use leptos_router::path;
 
-use crate::components::{AuthModal, ByomDrawer, HistoryDrawer, ToastHost};
+use crate::components::{AppFooter, AuthModal, ByomDrawer, HistoryDrawer, ToastHost};
 use crate::pages::admin::AdminPage;
 use crate::pages::dashboard::DashboardPage;
 use crate::pages::home::HomePage;
 use crate::pages::tasks::TasksWorkspace;
+use crate::pages::terms::TermsPage;
 use crate::pages::wizard::PlanWizard;
 use crate::store::provide_store;
 
@@ -49,7 +50,9 @@ fn App() -> impl IntoView {
                 <Route path=path!("/admin") view=AdminPage/>
                 <Route path=path!("/plans/:id") view=PlanWizard/>
                 <Route path=path!("/plans/:id/tasks") view=TasksWorkspace/>
+                <Route path=path!("/terms") view=TermsPage/>
             </Routes>
+            <AppFooter/>
             <ByomDrawer/>
             <AuthModal/>
             <HistoryDrawer/>

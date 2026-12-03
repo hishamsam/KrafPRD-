@@ -127,6 +127,8 @@ impl AuthUser {
 #[serde(rename_all = "camelCase")]
 pub struct AuthMeResponse {
     pub authenticated: bool,
+    #[serde(rename = "google_oauth_enabled", default)]
+    pub google_oauth_enabled: bool,
     pub user: Option<AuthUser>,
 }
 
@@ -134,6 +136,13 @@ pub struct AuthMeResponse {
 #[serde(rename_all = "camelCase")]
 pub struct AuthResponse {
     pub user: AuthUser,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgotPasswordResponse {
+    pub ok: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -383,6 +392,8 @@ pub struct TechStack {
     #[serde(default)]
     pub database: String,
     #[serde(default)]
+    pub auth: String,
+    #[serde(default)]
     pub deployment: String,
 }
 
@@ -395,6 +406,8 @@ pub struct TechRecommendation {
     pub backend: String,
     #[serde(default)]
     pub database: String,
+    #[serde(default)]
+    pub auth: String,
     #[serde(default)]
     pub deployment: String,
     #[serde(default)]

@@ -20,7 +20,9 @@ pub struct AppStore {
     pub drawer_open: RwSignal<bool>,
     pub history_open: RwSignal<bool>,
     pub auth_open: RwSignal<bool>,
+    pub reset_token: RwSignal<Option<String>>,
     pub user: RwSignal<Option<AuthUser>>,
+    pub google_oauth_enabled: RwSignal<bool>,
     pub toast: RwSignal<Option<String>>,
 }
 
@@ -60,7 +62,9 @@ impl AppStore {
             drawer_open: RwSignal::new(false),
             history_open: RwSignal::new(false),
             auth_open: RwSignal::new(false),
+            reset_token: RwSignal::new(None),
             user: RwSignal::new(None),
+            google_oauth_enabled: RwSignal::new(true),
             toast: RwSignal::new(None),
         };
         if was_expired {
@@ -229,9 +233,27 @@ impl AppStore {
 
     pub fn load_session(&self) {
         let user = self.user;
+        let google_oauth_enabled = self.google_oauth_enabled;
+        let store = *self;
         leptos::task::spawn_local(async move {
             if let Ok(resp) = crate::api::auth_me().await {
+                google_oauth_enabled.set(resp.google_oauth_enabled);
                 user.set(resp.user);
+            }
+            if let Some(win) = web_sys::window() {
+                if let Ok(search) = win.location().search() {
+                    if search.contains("auth_error=") {
+                        store.notify(strings(store.lang.get_untracked()).auth_google_error);
+                    }
+                    if let Some(idx) = search.find("reset_token=") {
+                        let raw = &search[idx + "reset_token=".len()..];
+                        let tok = raw.split('&').next().unwrap_or("").trim();
+                        if !tok.is_empty() {
+                            store.reset_token.set(Some(tok.to_string()));
+                            store.auth_open.set(true);
+                        }
+                    }
+                }
             }
         });
     }

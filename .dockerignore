@@ -1,0 +1,12 @@
+target/
+data/
+node_modules/
+test-results/
+.git/
+.env
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

@@ -80,7 +80,23 @@ pub(super) fn extract_openai_choice_text(choice: &Value) -> String {
 }
 
 pub(super) async fn read_error_body(response: reqwest::Response) -> String {
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase())
+        .unwrap_or_default();
     let text = response.text().await.unwrap_or_default();
+    // An HTML body means the request never reached the model API (gateway
+    // outage or wrong Base URL); dumping its markup into the error is noise.
+    if content_type.contains("text/html")
+        || text.trim_start()
+            .get(..9)
+            .is_some_and(|head| head.eq_ignore_ascii_case("<!doctype"))
+        || text.trim_start().to_ascii_lowercase().starts_with("<html")
+    {
+        return "Upstream returned an HTML error page instead of an API response (gateway outage or wrong API Base URL).".to_string();
+    }
     if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
         if let Some(message) = parsed
             .pointer("/error/message")
@@ -115,6 +131,11 @@ pub(super) async fn upstream_error(prefix: &str, response: reqwest::Response) ->
             format!("{prefix} (404): {detail} — Semak nama model dan Base URL dalam tetapan BYOM."),
         )
         .with_code("LLM_NOT_FOUND"),
+        502 | 503 | 504 => AppError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            format!("{prefix} ({status}): {detail} — Gangguan gateway sementara. / Temporary gateway failure."),
+        )
+        .with_code("LLM_TRANSIENT"),
         _ => AppError::new(
             axum::http::StatusCode::BAD_GATEWAY,
             format!("{prefix} ({status}): {detail}"),

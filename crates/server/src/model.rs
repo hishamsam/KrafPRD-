@@ -27,6 +27,8 @@ pub struct TechStack {
     pub frontend: String,
     pub backend: String,
     pub database: String,
+    #[serde(default)]
+    pub auth: String,
     pub deployment: String,
 }
 
@@ -36,6 +38,7 @@ impl Default for TechStack {
             frontend: "ai-pilih".into(),
             backend: "ai-pilih".into(),
             database: "ai-pilih".into(),
+            auth: "ai-pilih".into(),
             deployment: "ai-pilih".into(),
         }
     }
@@ -431,7 +434,17 @@ pub struct UserRow {
 
 impl UserRow {
     pub fn has_active_subscription(&self) -> bool {
-        matches!(self.subscription_status.as_str(), "active" | "trialing")
+        if !matches!(self.subscription_status.as_str(), "active" | "trialing") {
+            return false;
+        }
+        if let Some(ref end_str) = self.current_period_end {
+            if !end_str.trim().is_empty() {
+                if let Ok(end_dt) = chrono::DateTime::parse_from_rfc3339(end_str) {
+                    return end_dt.with_timezone(&chrono::Utc) > chrono::Utc::now();
+                }
+            }
+        }
+        true
     }
 
     pub fn is_premium(&self) -> bool {

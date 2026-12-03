@@ -81,6 +81,17 @@ pub fn PrdStep() -> impl IntoView {
     let versions = RwSignal::new(initial.plan.versions.clone().unwrap_or_default());
 
     let tab = RwSignal::new("prd".to_string());
+    // "Struktur Ciri" tab opens on the visual graph; the card list stays one
+    // click away. Zoom/fullscreen mirror the blueprint step's graph view.
+    let tree_mode = RwSignal::new("graph".to_string());
+    let tree_zoom = RwSignal::new(Option::<f64>::None);
+    let tree_fs = RwSignal::new(false);
+    let tree_esc = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && tree_fs.try_get_untracked() == Some(true) {
+            tree_fs.set(false);
+        }
+    });
+    on_cleanup(move || tree_esc.remove());
     let streaming = RwSignal::new(false);
     let editing = RwSignal::new(false);
     let draft = RwSignal::new(String::new());
@@ -88,6 +99,7 @@ pub fn PrdStep() -> impl IntoView {
     let error = RwSignal::new(Option::<String>::None);
     let chat_input = RwSignal::new(String::new());
     let chat_busy = RwSignal::new(false);
+    let chat_error = RwSignal::new(Option::<String>::None);
     let chat_open = RwSignal::new(true);
     // Streamed progress as a percentage. A PRD is 13 fixed sections, so the
     // highest `## <n>.` seen gives a cheap, honest estimate with no server
@@ -139,13 +151,26 @@ pub fn PrdStep() -> impl IntoView {
         }
         // A reload triggered by chat revision can resolve *after* SSE-delivered
         // tasks arrive. Never clobber a non-empty local list with an empty one.
-        if !fresh.chat_messages.is_empty() {
+        if !fresh.chat_messages.is_empty() && !chat_busy.get_untracked() {
             chat_messages.set(fresh.chat_messages.clone());
+            scroll_to_bottom("prd-chat-scroll");
         }
         if !fresh.tasks.is_empty() {
             tasks.set(fresh.tasks.clone());
         }
     });
+
+    fn flush_interval_ms(len: usize) -> f64 {
+        if len < 4_000 {
+            180.0
+        } else if len < 16_000 {
+            350.0
+        } else if len < 40_000 {
+            600.0
+        } else {
+            900.0
+        }
+    }
 
     // Rendering Mermaid in the middle of a stream blocks the browser for
     // hundreds of ms on big diagrams, so the streamer flips this flag while
@@ -228,7 +253,7 @@ pub fn PrdStep() -> impl IntoView {
                         return;
                     }
                     let now = js_sys::Date::now();
-                    if now - last_flush >= 150.0 {
+                    if now - last_flush >= flush_interval_ms(buffer.len()) {
                         last_flush = now;
                         progress.set(prd_progress(&buffer));
                         content.set(buffer.clone());
@@ -256,7 +281,7 @@ pub fn PrdStep() -> impl IntoView {
                                 if !delta.is_empty() {
                                     buffer.push_str(delta);
                                     let now = js_sys::Date::now();
-                                    if now - last_flush >= 150.0 {
+                                    if now - last_flush >= flush_interval_ms(buffer.len()) {
                                         last_flush = now;
                                         progress.set(prd_progress(&buffer));
                                         content.set(buffer.clone());
@@ -313,7 +338,7 @@ pub fn PrdStep() -> impl IntoView {
                     }
                     buffer.push_str(delta);
                     let now = js_sys::Date::now();
-                    if now - last_flush >= 150.0 {
+                    if now - last_flush >= flush_interval_ms(buffer.len()) {
                         last_flush = now;
                         progress.set(prd_progress(&buffer));
                         content.set(buffer.clone());
@@ -439,12 +464,14 @@ pub fn PrdStep() -> impl IntoView {
             let plan_id = plan_id.clone();
             let byom = store.effective_byom();
             let previous_prd = content.get_untracked();
+            let original_text = text.clone();
             editing.set(false);
             chat_input.set(String::new());
             chat_busy.set(true);
             set_streaming(streaming, true);
             progress.set(0);
             error.set(None);
+            chat_error.set(None);
 
             let mut history = chat_messages.get_untracked();
             history.push(ChatMessage {
@@ -469,7 +496,7 @@ pub fn PrdStep() -> impl IntoView {
                         crate::api::ChatStreamEvent::Text(delta) => {
                             buffer.push_str(&delta);
                             let now = js_sys::Date::now();
-                            if now - last_flush >= 150.0 {
+                            if now - last_flush >= flush_interval_ms(buffer.len()) {
                                 last_flush = now;
                                 progress.set(prd_progress(&buffer));
                                 content.set(buffer.clone());
@@ -479,7 +506,10 @@ pub fn PrdStep() -> impl IntoView {
                             content.set(prd);
                             selected_version.set(0);
                         }
-                        crate::api::ChatStreamEvent::Error(message) => error.set(Some(message)),
+                        crate::api::ChatStreamEvent::Error(message) => {
+                            chat_error.set(Some(message.clone()));
+                            error.set(Some(message));
+                        }
                     })
                     .await;
                 if let Err(message) = result {
@@ -487,13 +517,21 @@ pub fn PrdStep() -> impl IntoView {
                     chat_messages.update(|list| {
                         list.pop();
                     });
+                    if chat_input.get_untracked().trim().is_empty() {
+                        chat_input.set(original_text);
+                    }
+                    chat_error.set(Some(message.clone()));
                     error.set(Some(message));
+                    chat_busy.set(false);
+                    set_streaming(streaming, false);
+                } else {
+                    chat_busy.set(false);
+                    // Clearing the streaming marker also re-renders Mermaid once,
+                    // now that the document is no longer changing.
+                    set_streaming(streaming, false);
+                    scroll_to_bottom("prd-chat-scroll");
+                    ctx.reload();
                 }
-                chat_busy.set(false);
-                // Clearing the streaming marker also re-renders Mermaid once,
-                // now that the document is no longer changing.
-                set_streaming(streaming, false);
-                ctx.reload();
             });
         }
     });
@@ -533,7 +571,12 @@ pub fn PrdStep() -> impl IntoView {
             .count()
     });
 
+    let has_content = Memo::new(move |_| content.with(|c| !c.trim().is_empty()));
+
     let outline = move || {
+        if streaming.get() {
+            return Vec::new();
+        }
         extract_outline(&content.get())
             .into_iter()
             .filter(|item| item.level <= 2)
@@ -581,10 +624,10 @@ pub fn PrdStep() -> impl IntoView {
             }
             .into_any();
         }
-        let text = content.get();
+        let not_empty = has_content.get();
         // While streaming the content can still be empty (the model is thinking),
         // so the loading state — not the "no PRD yet" empty state — must win.
-        if text.trim().is_empty() && !streaming.get() {
+        if !not_empty && !streaming.get() {
             return view! {
                 <div class="center-pad">
                     <Icon name="doc" size=28/>
@@ -596,7 +639,7 @@ pub fn PrdStep() -> impl IntoView {
             }
             .into_any();
         }
-        if text.trim().is_empty() {
+        if !not_empty {
             return view! {
                 <div class="center-pad">
                     <Spinner label=strings(lang.get()).prd_generating.to_string()/>
@@ -807,7 +850,128 @@ pub fn PrdStep() -> impl IntoView {
             .into_any();
         };
         let current_tasks = tasks.get();
+        let seg = view! {
+            <div class="seg tree-view-seg">
+                <button
+                    class=move || if tree_mode.get() == "tree" { "active" } else { "" }
+                    on:click=move |_| tree_mode.set("tree".into())
+                >
+                    <Icon name="tree"/>{move || strings(lang.get()).rm_view_tree}
+                </button>
+                <button
+                    class=move || if tree_mode.get() == "graph" { "active" } else { "" }
+                    on:click=move |_| tree_mode.set("graph".into())
+                >
+                    <Icon name="graph"/>{move || strings(lang.get()).rm_view_graph}
+                </button>
+            </div>
+        };
+        if tree_mode.get() == "graph" {
+            // Read-only twin of the blueprint step's graph: root on the left,
+            // one column per feature, its sub-features stacked to the right.
+            let columns = roadmap.features.iter().enumerate().map(|(index, feature)| {
+                let children: Vec<&SubFeature> = roadmap.sub_features.iter()
+                    .filter(|sub| sub.parent_name == feature.name)
+                    .collect();
+                let feature_id = current_payload.features.iter()
+                    .find(|f| f.name == feature.name && f.parent_id.is_none())
+                    .map(|f| f.id.clone());
+                let task_count = feature_id
+                    .map(|fid| current_tasks.iter().filter(|t| t.feature_id.as_deref() == Some(fid.as_str())).count())
+                    .unwrap_or(0);
+                let subs = children.iter().enumerate().map(|(sub_index, sub)| view! {
+                    <div class="graph-node sub" title=sub.summary.clone()>
+                        <span class="node-code">{format!("{}.{}", index + 1, sub_index + 1)}</span>
+                        <span>{sub.name.clone()}</span>
+                    </div>
+                }).collect_view();
+                let has_subs = !children.is_empty();
+                view! {
+                    <div class="graph-column">
+                        <div class="graph-node feature">
+                            <span class="node-code">{format!("F{}", index + 1)}</span>
+                            <div class="graph-node-text">
+                                <strong>{feature.name.clone()}</strong>
+                                <span class="muted small">{feature.summary.clone()}</span>
+                                {(task_count > 0).then(|| view! {
+                                    <span class="badge subtle">
+                                        {fill(&strings(lang.get()).rm_tasks_badge, &[("count", &task_count.to_string())])}
+                                    </span>
+                                })}
+                            </div>
+                        </div>
+                        {has_subs.then(|| view! {
+                            <div class="graph-sub-stack">{subs}</div>
+                        })}
+                    </div>
+                }
+                .into_any()
+            }).collect_view();
+            let zoom_label = move || match tree_zoom.get() {
+                None => strings(lang.get()).diagram_fit.to_string(),
+                Some(z) => format!("{}%", (z * 100.0).round() as i32),
+            };
+            let graph_style = move || match tree_zoom.get() {
+                None => String::new(),
+                Some(z) => format!("zoom: {z:.2};"),
+            };
+            return view! {
+                {seg}
+                <div class=move || if tree_fs.get() { "mermaid-frame is-fullscreen" } else { "mermaid-frame" }>
+                    <div class="mermaid-toolbar">
+                        <span class="mermaid-badge">{move || strings(lang.get()).rm_view_graph}</span>
+                        <div class="mermaid-controls">
+                            <button
+                                type="button"
+                                class="mermaid-btn"
+                                title=move || strings(lang.get()).diagram_zoom_out
+                                on:click=move |_| tree_zoom.update(|z| {
+                                    let cur = z.unwrap_or(1.0);
+                                    *z = Some((cur - 0.2).clamp(0.5, 2.5));
+                                })
+                            >"−"</button>
+                            <span class="mermaid-zoom">{zoom_label}</span>
+                            <button
+                                type="button"
+                                class="mermaid-btn"
+                                title=move || strings(lang.get()).diagram_zoom_in
+                                on:click=move |_| tree_zoom.update(|z| {
+                                    let cur = z.unwrap_or(1.0);
+                                    *z = Some((cur + 0.2).clamp(0.5, 2.5));
+                                })
+                            >"+"</button>
+                            <button
+                                type="button"
+                                class=move || if tree_zoom.get().is_none() { "mermaid-btn active" } else { "mermaid-btn" }
+                                on:click=move |_| tree_zoom.set(None)
+                            >{move || strings(lang.get()).diagram_fit}</button>
+                            <button
+                                type="button"
+                                class="mermaid-btn"
+                                on:click=move |_| tree_fs.update(|v| *v = !*v)
+                            >
+                                {move || if tree_fs.get() {
+                                    strings(lang.get()).diagram_exit_fs
+                                } else {
+                                    strings(lang.get()).diagram_fullscreen
+                                }}
+                            </button>
+                        </div>
+                    </div>
+                    <div class="graph-viewport">
+                        <div class="graph" style=graph_style>
+                            <div class="graph-root">
+                                <span class="graph-root-label">{roadmap.title.clone()}</span>
+                            </div>
+                            <div class="graph-columns">{columns}</div>
+                        </div>
+                    </div>
+                </div>
+            }
+            .into_any();
+        }
         view! {
+            {seg}
             <div class="tree">
                 <div class="tree-root"><span class="tree-root-title">{roadmap.title.clone()}</span></div>
                 {roadmap.features.into_iter().enumerate().map(|(index, feature)| {
@@ -1204,7 +1368,7 @@ pub fn PrdStep() -> impl IntoView {
                     <div class="chat-target">
                         <Icon name="doc" size=13/>
                         <span class="chat-target-label">{move || strings(lang.get()).prd_chat_target_label}</span>
-                        <strong class="chat-target-title">{move || {
+                        <strong class="chat-target-title" title=move || payload.get().plan.display_title()>{move || {
                             let title = payload.get().plan.display_title();
                             if title.is_empty() { "PRD".to_string() } else { title }
                         }}</strong>
@@ -1231,6 +1395,13 @@ pub fn PrdStep() -> impl IntoView {
                     {chat_views}
                 </div>
 
+                {move || chat_error.get().map(|message| view! {
+                    <div class="chat-error" role="alert">
+                        <Icon name="alert" size=14/>
+                        <span>{message}</span>
+                    </div>
+                })}
+
                 <div class="chat-input">
                     <textarea
                         rows="3"
@@ -1239,14 +1410,16 @@ pub fn PrdStep() -> impl IntoView {
                         prop:value=move || chat_input.get()
                         on:input=move |ev| chat_input.set(target_value(&ev))
                         on:keydown=move |ev: web_sys::KeyboardEvent| {
-                            if ev.key() == "Enter" && !ev.shift_key() {
+                            if ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() {
                                 ev.prevent_default();
                                 send_chat.run(());
                             }
                         }
                     ></textarea>
                     <button
+                        type="button"
                         class="btn primary"
+                        aria-label=move || lang.get().pick("Hantar", "Send")
                         on:click=move |_| send_chat.run(())
                         disabled=move || chat_busy.get() || streaming.get() || chat_input.get().trim().is_empty()
                     >

@@ -11,7 +11,7 @@ use crate::model::{GeneratedTask, Plan};
 use crate::routes::AppState;
 
 use super::blueprint::build_roadmap_mermaid;
-use super::require_plan_access;
+use super::{require_plan, require_plan_access};
 
 pub(super) async fn agent_handoff(
     State(state): State<AppState>,
@@ -20,7 +20,21 @@ pub(super) async fn agent_handoff(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
-    let plan = require_plan_access(&state, &plan_id, user.as_ref()).await?;
+    // A valid handoff token is a capability: the curl command shown in the
+    // tasks panel runs from a coding agent with no session cookie, so it must
+    // authorize the fetch on its own.
+    let token_grants = match query.get("token").map(String::as_str).filter(|t| !t.is_empty()) {
+        Some(token) => matches!(
+            db::resolve_access_token(&state.pool, token, "handoff").await?,
+            Some(owner) if owner == plan_id
+        ),
+        None => false,
+    };
+    let plan = if token_grants {
+        require_plan(&state, &plan_id).await?
+    } else {
+        require_plan_access(&state, &plan_id, user.as_ref()).await?
+    };
     let latest = db::latest_document(&state.pool, &plan.id).await?;
     let features = db::list_features(&state.pool, &plan.id).await?;
     let feature_map: HashMap<String, String> =
@@ -31,14 +45,9 @@ pub(super) async fn agent_handoff(
 
     // Paid access: active subscription / free_premium, valid token, or recorded entitlement.
     let paid = user.as_ref().is_some_and(|u| u.is_premium())
-        || match query.get("token").map(String::as_str).filter(|t| !t.is_empty()) {
-            Some(token) => matches!(
-                db::resolve_access_token(&state.pool, token, "handoff").await?,
-                Some(owner) if owner == plan.id
-            ),
-            None => db::has_entitlement(&state.pool, &plan.id, "handoff").await?
-                || db::has_entitlement(&state.pool, &plan.id, "both").await?,
-        };
+        || token_grants
+        || db::has_entitlement(&state.pool, &plan.id, "handoff").await?
+        || db::has_entitlement(&state.pool, &plan.id, "both").await?;
     let en = plan.language == "en";
     if !paid {
         return Ok((
@@ -62,6 +71,7 @@ pub(super) async fn agent_handoff(
         ("frontend", &plan.tech_stack.frontend),
         ("backend", &plan.tech_stack.backend),
         ("database", &plan.tech_stack.database),
+        ("auth", &plan.tech_stack.auth),
         ("deployment", &plan.tech_stack.deployment),
     ]
     .into_iter()
@@ -145,6 +155,12 @@ pub(super) async fn agent_handoff(
     lines.push("## Implementation Tasks".to_string());
     lines.push("REQUIRED — Live Web Board Sync: As you work through each task below, run the `in_progress` curl before starting and the `done` curl immediately after verification so the KrafPRD web page updates automatically.".to_string());
     lines.push(String::new());
+    // The agent runs these outside a browser session, so the capability token
+    // that authorized the handoff fetch must ride along on each status update.
+    let token_q = match query.get("token").map(String::as_str).filter(|t| !t.is_empty()) {
+        Some(token) => format!("?token={token}"),
+        None => String::new(),
+    };
 
     for (idx, task) in tasks.iter().enumerate() {
         let feature = task
@@ -165,11 +181,11 @@ pub(super) async fn agent_handoff(
             block.push_str(&format!("\n   - Details: {description}"));
         }
         block.push_str(&format!(
-            "\n   - Start (in_progress): `curl -s -X PATCH {origin}/api/plan/tasks/{}/status -H \"Content-Type: application/json\" -d '{{\"status\":\"in_progress\"}}'`",
+            "\n   - Start (in_progress): `curl -s -X PATCH {origin}/api/plan/tasks/{}/status{token_q} -H \"Content-Type: application/json\" -d '{{\"status\":\"in_progress\"}}'`",
             task.id
         ));
         block.push_str(&format!(
-            "\n   - Complete (done): `curl -s -X PATCH {origin}/api/plan/tasks/{}/status -H \"Content-Type: application/json\" -d '{{\"status\":\"done\"}}'`",
+            "\n   - Complete (done): `curl -s -X PATCH {origin}/api/plan/tasks/{}/status{token_q} -H \"Content-Type: application/json\" -d '{{\"status\":\"done\"}}'`",
             task.id
         ));
         lines.push(block);
@@ -198,6 +214,7 @@ fn handoff_preview(plan: &Plan, tasks: &[GeneratedTask], en: bool) -> String {
         ("frontend", &plan.tech_stack.frontend),
         ("backend", &plan.tech_stack.backend),
         ("database", &plan.tech_stack.database),
+        ("auth", &plan.tech_stack.auth),
         ("deployment", &plan.tech_stack.deployment),
     ]
     .into_iter()
@@ -602,5 +619,126 @@ mod tests {
         assert!(toggled.contains("https://github.com/microsoft/playwright.git"));
         assert!(toggled.contains("https://github.com/pbakaus/impeccable.git"));
         assert!(!toggled.contains("Output-Quality Skills"));
+    }
+
+    // The curl command the tasks panel hands to a coding agent carries no
+    // session cookie: the token alone must fetch the full handoff and drive
+    // the board-sync status updates.
+    #[tokio::test]
+    async fn anonymous_agent_with_handoff_token_fetches_full_and_syncs_status() {
+        let (pool, app) = setup_test_app().await;
+        let (user_id, cookie) = register_and_cookie(&app, "handoff-agent@example.com").await;
+        let plan = db::create_plan_for_user(
+            &pool,
+            "Web dashboard",
+            "en",
+            None,
+            None,
+            Some(&user_id),
+        )
+        .await
+        .unwrap();
+        db::replace_tasks(
+            &pool,
+            &plan.id,
+            &[db::NewTask {
+                id: None,
+                feature_id: None,
+                title: "Ship it".into(),
+                description: None,
+                status: None,
+            }],
+        )
+        .await
+        .unwrap();
+        let token = db::ensure_access_token(&pool, &plan.id, "handoff").await.unwrap();
+        let task_id = db::list_tasks(&pool, &plan.id).await.unwrap()[0].id.clone();
+
+        // Anonymous fetch without a token is still rejected.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/plan/{}/agent-handoff", plan.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // Anonymous fetch with the token gets the full handoff.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/plan/{}/agent-handoff?context7=1&token={token}",
+                        plan.id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let full = String::from_utf8(
+            to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(full.contains("Agent Execution Handoff"));
+        assert!(full.contains("Implementation Tasks"));
+        assert!(!full.contains("Preview"));
+        // Sync curls carry the token so the agent can actually run them.
+        assert!(full.contains(&format!("/status?token={token}")));
+
+        // Anonymous status update with the token syncs the board.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/plan/tasks/{task_id}/status?token={token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"status":"done"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            db::get_task(&pool, &task_id).await.unwrap().unwrap().status,
+            "done"
+        );
+
+        // Anonymous status update without a token is still rejected.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/plan/tasks/{task_id}/status"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"status":"todo"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        // The cookie session still works as before.
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/plan/{}/agent-handoff", plan.id))
+                    .header(COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 }

@@ -109,31 +109,34 @@ pub fn TopBar(
                         <Icon name="chevron-down" size=14/>
                     </button>
 
-                    {move || store.user.get().map(|u| {
-                        let is_admin = u.role == "admin";
-                        view! {
-                            <>
-                                <a class="btn ghost sm dashboard-link" href="/dashboard">
-                                    {move || strings(lang.get()).nav_dashboard}
-                                </a>
-                                {is_admin.then(|| view! {
-                                    <a class="btn ghost sm admin-link" href="/admin">
-                                        {move || strings(lang.get()).nav_admin}
-                                    </a>
-                                })}
-                            </>
-                        }
+                    {move || store.user.get().map(|_| view! {
+                        <a class="btn ghost sm dashboard-link" href="/dashboard">
+                            {move || strings(lang.get()).nav_dashboard}
+                        </a>
                     })}
 
                     <button
-                        class="auth-pill"
+                        type="button"
+                        class=move || if store.user.get().is_some() { "auth-pill signed-in" } else { "auth-pill" }
+                        aria-haspopup="dialog"
                         on:click=move |_| store.auth_open.set(true)
                     >
+                        {move || store.user.get().map(|u| {
+                            let initial = u.email.chars().next()
+                                .map(|c| c.to_uppercase().to_string())
+                                .unwrap_or_default();
+                            view! {
+                                <span class="auth-pill-badge" aria-hidden="true">{initial}</span>
+                            }
+                        })}
                         <span class="auth-pill-label">
                             {move || match store.user.get() {
                                 Some(u) => u.email,
                                 None => strings(lang.get()).auth_sign_in.to_string(),
                             }}
+                        </span>
+                        <span class="auth-pill-caret" aria-hidden="true">
+                            <Icon name="chevron-down" size=14/>
                         </span>
                     </button>
 
@@ -511,35 +514,54 @@ pub fn ByomDrawer() -> impl IntoView {
 
 /* ------------------------------- auth modal ------------------------------ */
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthMode {
+    Login,
+    Register,
+    Forgot,
+    Reset,
+}
+
 #[component]
 pub fn AuthModal() -> impl IntoView {
     let store = use_store();
     let lang = store.lang;
-    let mode_register = RwSignal::new(false);
+    let mode = RwSignal::new(AuthMode::Login);
     let email = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
+    let reset_token_input = RwSignal::new(String::new());
+    let new_password = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let error_msg = RwSignal::new(Option::<String>::None);
+    let info_msg = RwSignal::new(Option::<String>::None);
 
     Effect::new(move |_| {
         if store.auth_open.get() {
             error_msg.set(None);
+            info_msg.set(None);
+            if let Some(tok) = store.reset_token.get_untracked() {
+                if !tok.is_empty() {
+                    reset_token_input.set(tok);
+                    mode.set(AuthMode::Reset);
+                }
+            }
         }
     });
 
-    let submit = move |ev: web_sys::SubmitEvent| {
+    let submit_credentials = move |ev: web_sys::SubmitEvent| {
         ev.prevent_default();
         if busy.get_untracked() {
             return;
         }
         let email_val = email.get_untracked().trim().to_string();
         let pass_val = password.get_untracked();
-        let is_register = mode_register.get_untracked();
+        let current_mode = mode.get_untracked();
         busy.set(true);
         error_msg.set(None);
+        info_msg.set(None);
 
         leptos::task::spawn_local(async move {
-            let res = if is_register {
+            let res = if current_mode == AuthMode::Register {
                 crate::api::auth_register(&email_val, &pass_val).await
             } else {
                 crate::api::auth_login(&email_val, &pass_val).await
@@ -550,6 +572,61 @@ pub fn AuthModal() -> impl IntoView {
                     password.set(String::new());
                     store.auth_open.set(false);
                     store.notify(strings(store.lang.get_untracked()).auth_welcome);
+                }
+                Err(err) => {
+                    error_msg.set(Some(err));
+                }
+            }
+            busy.set(false);
+        });
+    };
+
+    let submit_forgot = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        let email_val = email.get_untracked().trim().to_string();
+        busy.set(true);
+        error_msg.set(None);
+        info_msg.set(None);
+
+        leptos::task::spawn_local(async move {
+            match crate::api::auth_forgot_password(&email_val).await {
+                Ok(resp) => {
+                    info_msg.set(Some(resp.message));
+                }
+                Err(err) => {
+                    error_msg.set(Some(err));
+                }
+            }
+            busy.set(false);
+        });
+    };
+
+    let submit_reset = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        let tok_val = reset_token_input.get_untracked().trim().to_string();
+        let new_pass_val = new_password.get_untracked();
+        busy.set(true);
+        error_msg.set(None);
+        info_msg.set(None);
+
+        leptos::task::spawn_local(async move {
+            match crate::api::auth_reset_password(&tok_val, &new_pass_val).await {
+                Ok(()) => {
+                    reset_token_input.set(String::new());
+                    new_password.set(String::new());
+                    store.reset_token.set(None);
+                    mode.set(AuthMode::Login);
+                    info_msg.set(Some(
+                        strings(store.lang.get_untracked())
+                            .auth_reset_success
+                            .to_string(),
+                    ));
                 }
                 Err(err) => {
                     error_msg.set(Some(err));
@@ -600,72 +677,225 @@ pub fn AuthModal() -> impl IntoView {
                 }.into_any(),
                 None => view! {
                     <p class="muted small">{move || strings(lang.get()).auth_modal_subtitle}</p>
-                    <div class="auth-tabs" role="tablist">
-                        <button
-                            type="button"
-                            class=move || if !mode_register.get() { "btn small primary" } else { "btn small ghost" }
-                            on:click=move |_| {
-                                mode_register.set(false);
-                                error_msg.set(None);
-                            }
-                        >
-                            {move || strings(lang.get()).auth_sign_in}
-                        </button>
-                        <button
-                            type="button"
-                            class=move || if mode_register.get() { "btn small primary" } else { "btn small ghost" }
-                            on:click=move |_| {
-                                mode_register.set(true);
-                                error_msg.set(None);
-                            }
-                        >
-                            {move || strings(lang.get()).auth_register}
-                        </button>
-                    </div>
 
-                    <form class="auth-form" on:submit=submit>
-                        <label class="field">
-                            <span>{move || strings(lang.get()).auth_email}</span>
-                            <input
-                                type="email"
-                                required=true
-                                autocomplete="email"
-                                prop:value=move || email.get()
-                                on:input=move |ev| email.set(target_value(&ev))
-                            />
-                        </label>
-                        <label class="field">
-                            <span>{move || strings(lang.get()).auth_password}</span>
-                            <input
-                                type="password"
-                                required=true
-                                autocomplete=move || if mode_register.get() { "new-password" } else { "current-password" }
-                                placeholder=move || if mode_register.get() {
-                                    strings(lang.get()).auth_password_hint
-                                } else {
-                                    ""
-                                }
-                                prop:value=move || password.get()
-                                on:input=move |ev| password.set(target_value(&ev))
-                            />
-                        </label>
-
-                        {move || error_msg.get().map(|err| view! {
-                            <p class="test-fail" role="alert">{err}</p>
-                        })}
-
-                        <div class="modal-actions">
-                            <button class="btn primary" type="submit" disabled=move || busy.get()>
-                                {move || if busy.get() {
-                                    strings(lang.get()).auth_submitting.to_string()
-                                } else if mode_register.get() {
-                                    strings(lang.get()).auth_register.to_string()
-                                } else {
-                                    strings(lang.get()).auth_sign_in.to_string()
-                                }}
-                            </button>
+                    {move || (store.google_oauth_enabled.get() && matches!(mode.get(), AuthMode::Login | AuthMode::Register)).then(|| view! {
+                        <div class="auth-google-box" style="margin-top: 0.75rem;">
+                            <a
+                                class="btn primary auth-google-btn"
+                                href="/api/auth/google"
+                                style="display: inline-flex; align-items: center; justify-content: center; gap: 0.6rem; width: 100%;"
+                            >
+                                <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path fill="#fff" d="M21.35 11.1h-9.17v2.92h5.27c-.45 2.38-2.54 4.1-5.27 4.1a5.88 5.88 0 0 1 0-11.76c1.5 0 2.86.56 3.91 1.48l2.19-2.19A8.96 8.96 0 0 0 12.18 3C7.2 3 3.16 7.04 3.16 12s4.04 9 9.02 9c5.2 0 8.66-3.65 8.66-8.8 0-.59-.06-1.05-.15-1.1h.66z"/>
+                                </svg>
+                                <span>{move || strings(lang.get()).auth_google_continue}</span>
+                            </a>
+                            <div style="display: flex; align-items: center; gap: 10px; margin: 14px 0 8px;">
+                                <span style="flex: 1; height: 1px; background: var(--line);"></span>
+                                <span class="muted small">{move || strings(lang.get()).auth_or_email}</span>
+                                <span style="flex: 1; height: 1px; background: var(--line);"></span>
+                            </div>
                         </div>
-                    </form>
+                    })}
+
+                    {move || match mode.get() {
+                        AuthMode::Login | AuthMode::Register => view! {
+                            <div class="auth-tabs" role="tablist">
+                                <button
+                                    type="button"
+                                    class=move || if mode.get() == AuthMode::Login { "btn small primary" } else { "btn small ghost" }
+                                    on:click=move |_| {
+                                        mode.set(AuthMode::Login);
+                                        error_msg.set(None);
+                                        info_msg.set(None);
+                                    }
+                                >
+                                    {move || strings(lang.get()).auth_sign_in}
+                                </button>
+                                <button
+                                    type="button"
+                                    class=move || if mode.get() == AuthMode::Register { "btn small primary" } else { "btn small ghost" }
+                                    on:click=move |_| {
+                                        mode.set(AuthMode::Register);
+                                        error_msg.set(None);
+                                        info_msg.set(None);
+                                    }
+                                >
+                                    {move || strings(lang.get()).auth_register}
+                                </button>
+                            </div>
+
+                            <form class="auth-form" on:submit=submit_credentials>
+                                <label class="field">
+                                    <span>{move || strings(lang.get()).auth_email}</span>
+                                    <input
+                                        type="email"
+                                        required=true
+                                        autocomplete="email"
+                                        prop:value=move || email.get()
+                                        on:input=move |ev| email.set(target_value(&ev))
+                                    />
+                                </label>
+                                <label class="field">
+                                    <span>{move || strings(lang.get()).auth_password}</span>
+                                    <input
+                                        type="password"
+                                        required=true
+                                        autocomplete=move || if mode.get() == AuthMode::Register { "new-password" } else { "current-password" }
+                                        placeholder=move || if mode.get() == AuthMode::Register {
+                                            strings(lang.get()).auth_password_hint
+                                        } else {
+                                            ""
+                                        }
+                                        prop:value=move || password.get()
+                                        on:input=move |ev| password.set(target_value(&ev))
+                                    />
+                                </label>
+
+                                {move || info_msg.get().map(|msg| view! {
+                                    <p class="small" style="color: var(--ok);">{msg}</p>
+                                })}
+                                {move || error_msg.get().map(|err| view! {
+                                    <p class="test-fail" role="alert">{err}</p>
+                                })}
+
+                                <div class="modal-actions" style="justify-content: space-between; align-items: center;">
+                                    <button
+                                        type="button"
+                                        class="btn ghost small"
+                                        on:click=move |_| {
+                                            mode.set(AuthMode::Forgot);
+                                            error_msg.set(None);
+                                            info_msg.set(None);
+                                        }
+                                    >
+                                        {move || strings(lang.get()).auth_forgot_link}
+                                    </button>
+                                    <button class="btn primary" type="submit" disabled=move || busy.get()>
+                                        {move || if busy.get() {
+                                            strings(lang.get()).auth_submitting.to_string()
+                                        } else if mode.get() == AuthMode::Register {
+                                            strings(lang.get()).auth_register.to_string()
+                                        } else {
+                                            strings(lang.get()).auth_sign_in.to_string()
+                                        }}
+                                    </button>
+                                </div>
+                                <p class="muted small auth-terms-note">
+                                    {move || strings(lang.get()).terms_auth_notice}" "
+                                    <a href="/terms" on:click=move |_| store.auth_open.set(false)>
+                                        {move || strings(lang.get()).terms_link}
+                                    </a>"."
+                                </p>
+                            </form>
+                        }.into_any(),
+                        AuthMode::Forgot => view! {
+                            <h3 style="margin: 10px 0 8px; font-size: 1rem;">{move || strings(lang.get()).auth_forgot_title}</h3>
+                            <form class="auth-form" on:submit=submit_forgot>
+                                <label class="field">
+                                    <span>{move || strings(lang.get()).auth_email}</span>
+                                    <input
+                                        type="email"
+                                        required=true
+                                        autocomplete="email"
+                                        prop:value=move || email.get()
+                                        on:input=move |ev| email.set(target_value(&ev))
+                                    />
+                                </label>
+
+                                {move || info_msg.get().map(|msg| view! {
+                                    <p class="small" style="color: var(--ok);">{msg}</p>
+                                })}
+                                {move || error_msg.get().map(|err| view! {
+                                    <p class="test-fail" role="alert">{err}</p>
+                                })}
+
+                                <div class="modal-actions" style="justify-content: space-between; align-items: center; flex-wrap: wrap;">
+                                    <div style="display: flex; gap: 6px;">
+                                        <button
+                                            type="button"
+                                            class="btn ghost small"
+                                            on:click=move |_| {
+                                                mode.set(AuthMode::Login);
+                                                error_msg.set(None);
+                                                info_msg.set(None);
+                                            }
+                                        >
+                                            {move || strings(lang.get()).auth_back_to_login}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn ghost small"
+                                            on:click=move |_| {
+                                                mode.set(AuthMode::Reset);
+                                                error_msg.set(None);
+                                                info_msg.set(None);
+                                            }
+                                        >
+                                            {move || strings(lang.get()).auth_have_token}
+                                        </button>
+                                    </div>
+                                    <button class="btn primary" type="submit" disabled=move || busy.get()>
+                                        {move || if busy.get() {
+                                            strings(lang.get()).auth_submitting.to_string()
+                                        } else {
+                                            strings(lang.get()).auth_forgot_send.to_string()
+                                        }}
+                                    </button>
+                                </div>
+                            </form>
+                        }.into_any(),
+                        AuthMode::Reset => view! {
+                            <h3 style="margin: 10px 0 8px; font-size: 1rem;">{move || strings(lang.get()).auth_forgot_title}</h3>
+                            <form class="auth-form" on:submit=submit_reset>
+                                <label class="field">
+                                    <span>{move || strings(lang.get()).auth_reset_token_label}</span>
+                                    <input
+                                        type="text"
+                                        required=true
+                                        prop:value=move || reset_token_input.get()
+                                        on:input=move |ev| reset_token_input.set(target_value(&ev))
+                                    />
+                                </label>
+                                <label class="field">
+                                    <span>{move || strings(lang.get()).auth_new_password}</span>
+                                    <input
+                                        type="password"
+                                        required=true
+                                        autocomplete="new-password"
+                                        placeholder=move || strings(lang.get()).auth_password_hint
+                                        prop:value=move || new_password.get()
+                                        on:input=move |ev| new_password.set(target_value(&ev))
+                                    />
+                                </label>
+
+                                {move || error_msg.get().map(|err| view! {
+                                    <p class="test-fail" role="alert">{err}</p>
+                                })}
+
+                                <div class="modal-actions" style="justify-content: space-between; align-items: center;">
+                                    <button
+                                        type="button"
+                                        class="btn ghost small"
+                                        on:click=move |_| {
+                                            mode.set(AuthMode::Login);
+                                            error_msg.set(None);
+                                            info_msg.set(None);
+                                        }
+                                    >
+                                        {move || strings(lang.get()).auth_back_to_login}
+                                    </button>
+                                    <button class="btn primary" type="submit" disabled=move || busy.get()>
+                                        {move || if busy.get() {
+                                            strings(lang.get()).auth_submitting.to_string()
+                                        } else {
+                                            strings(lang.get()).auth_reset_submit.to_string()
+                                        }}
+                                    </button>
+                                </div>
+                            </form>
+                        }.into_any(),
+                    }}
                 }.into_any(),
             }}
         </ModalShell>
@@ -819,6 +1049,23 @@ pub async fn read_file_as_text(file: web_sys::File) -> Option<String> {
     let promise = file.text();
     let value = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
     value.as_string()
+}
+
+/// Compact global footer with a data/maintenance disclaimer and Terms link.
+#[component]
+pub fn AppFooter() -> impl IntoView {
+    let store = use_store();
+    let lang = store.lang;
+    view! {
+        <footer class="app-footer">
+            <div class="app-footer-inner">
+                <span class="muted small">{move || strings(lang.get()).terms_footer_note}</span>
+                <a class="app-footer-link" href="/terms">
+                    {move || strings(lang.get()).terms_link}
+                </a>
+            </div>
+        </footer>
+    }
 }
 
 /// Starts a Stripe subscription checkout session and redirects the current window.

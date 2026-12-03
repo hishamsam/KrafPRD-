@@ -706,6 +706,13 @@ pub(super) async fn chat_revise(
     let latest_user_text = last_user
         .map(|u| value_parts_to_text(u.get("content")).trim().to_string())
         .unwrap_or_default();
+    if latest_user_text.is_empty() {
+        return Err(AppError::bad_request(msg(
+            &plan.language,
+            "Sila nyatakan perubahan yang diperlukan.",
+            "Please describe the revision needed.",
+        )));
+    }
 
     let attachments = db::list_attachments(&state.pool, &plan.id).await?;
     let rag_pack = rag::retrieve_for_stage(
@@ -792,8 +799,19 @@ pub(super) async fn chat_revise(
     });
 
     let stream = async_stream::stream! {
-        while let Some(chunk) = rx.recv().await {
-            yield Ok::<Bytes, Infallible>(Bytes::from(chunk));
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                chunk = rx.recv() => match chunk {
+                    Some(text) => yield Ok::<Bytes, Infallible>(Bytes::from(text)),
+                    None => break,
+                },
+                _ = interval.tick() => {
+                    yield Ok::<Bytes, Infallible>(Bytes::from_static(b": keepalive\n\n"));
+                }
+            }
         }
     };
 
@@ -1190,6 +1208,152 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(g4.status(), StatusCode::OK);
+
+        state.pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn chat_revise_rejects_empty_message_and_streams_revision_update() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::header::{COOKIE, SET_COOKIE};
+        use axum::http::{Request, StatusCode};
+        use axum::routing::post as axum_post;
+        use tower::ServiceExt;
+
+        let mock_app = axum::Router::new().route(
+            "/chat/completions",
+            axum_post(|| async {
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"# Revised PRD\\n\\n## 1. Gambaran Keseluruhan\\nUpdated with security.\\n\\n## 13. Glosarium\\n- KrafPRD\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                ([(header::CONTENT_TYPE, "text/event-stream")], sse)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!("krafprd-chat-test-{}", db::new_id()));
+        let pool = db::init_pool(&dir).await.unwrap();
+        let state = AppState::new(pool, crate::config::Config::from_env());
+        let app = axum::Router::new()
+            .nest(
+                "/api",
+                crate::routes::auth::router().merge(crate::routes::plan::router()),
+            )
+            .with_state(state.clone());
+
+        let reg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"email":"chat-user@example.com","password":"password123"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg_res.status(), StatusCode::CREATED);
+        let cookie = reg_res
+            .headers()
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/create")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(json!({"idea": "VPSDeck", "language": "ms"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+        let created_json: Value =
+            serde_json::from_slice(&to_bytes(created.into_body(), 1024 * 64).await.unwrap()).unwrap();
+        let plan_id = created_json["planId"].as_str().unwrap().to_string();
+        db::save_document(&state.pool, &plan_id, "# Initial PRD").await.unwrap();
+
+        let byom = json!({
+            "useServerDefault": false,
+            "provider": "custom",
+            "protocol": "openai",
+            "baseUrl": format!("http://{addr}"),
+            "apiKey": "test-key",
+            "model": "gpt-4o-mini"
+        });
+
+        // Empty user message is rejected with 400 Bad Request.
+        let empty_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/chat")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(
+                        json!({"planId": plan_id, "byom": byom, "messages": [{"role": "user", "content": "   "}]}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_res.status(), StatusCode::BAD_REQUEST);
+
+        // Valid chat revision streams finish event and persists messages + v2 doc.
+        let ok_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/plan/chat")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &cookie)
+                    .body(Body::from(
+                        json!({
+                            "planId": plan_id,
+                            "byom": byom,
+                            "messages": [{"role": "user", "content": "Tambah keselamatan"}]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_res.status(), StatusCode::OK);
+        let sse_bytes = to_bytes(ok_res.into_body(), 1024 * 256).await.unwrap();
+        let sse_text = String::from_utf8_lossy(&sse_bytes);
+        assert!(sse_text.contains("\"type\":\"finish\""), "expected finish SSE event in: {sse_text}");
+        assert!(sse_text.contains("data: [DONE]"), "expected [DONE] marker");
+
+        let chat = db::list_chat(&state.pool, &plan_id).await.unwrap();
+        assert_eq!(chat.len(), 2);
+        assert_eq!(chat[0].role, "user");
+        assert_eq!(chat[1].role, "assistant");
+
+        let docs = db::list_documents(&state.pool, &plan_id).await.unwrap();
+        assert_eq!(docs.len(), 2);
 
         state.pool.close().await;
         let _ = std::fs::remove_dir_all(dir);

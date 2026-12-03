@@ -6,4 +6,5 @@ pub mod questions;
 pub mod roadmap;
 pub mod tasks;
 pub mod tech;
+pub mod terms;
 pub mod wizard;

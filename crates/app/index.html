@@ -32,7 +32,7 @@
         mermaid.initialize({
           startOnLoad: false,
           theme: themeName === "dark" ? "dark" : "base",
-          securityLevel: "loose",
+          securityLevel: "strict",
           fontFamily: "Plus Jakarta Sans, ui-sans-serif, system-ui, sans-serif",
           themeVariables:
             themeName === "dark"
@@ -271,11 +271,23 @@
           }
           const source = (node.dataset.source ?? node.textContent ?? "").trim();
           if (!source) continue;
+          // Keep dataset.source first so a capped node keeps its original
+          // text for later passes instead of re-reading the error note.
+          node.dataset.source = source;
+          // A runaway model can emit a monster diagram; rendering it pins the
+          // main thread and makes the tab unresponsive ("Page Unresponsive").
+          // Legit PRD diagrams stay far below this; cap and show the note.
+          if (source.length > 30000 || source.split("\n").length > 500) {
+            markMermaidError(node, source, themeName, true);
+            continue;
+          }
+          // Yield to the browser event loop before each parse/render so large
+          // PRDs with multiple diagrams never trigger "Page Unresponsive".
+          await new Promise((resolve) => setTimeout(resolve, 0));
           // The markdown renderer only emits a `pre.mermaid` for a *closed*
           // fence, and streaming is gated above, so any source here is complete.
           // Do not filter by syntax markers: erDiagram uses `||--o{`,
           // sequenceDiagram uses `->>`, and classDiagram uses `-->`-free edges.
-          node.dataset.source = source;
           const cacheKey = `${themeName}::${source}`;
           if (mermaidSvgCache.has(cacheKey)) {
             applyMermaidSvg(node, mermaidSvgCache.get(cacheKey), themeName);

@@ -69,6 +69,7 @@ pub async fn retrieve_for_stage(
         &plan.tech_stack.frontend,
         &plan.tech_stack.backend,
         &plan.tech_stack.database,
+        &plan.tech_stack.auth,
         &plan.tech_stack.deployment,
     ]
     .into_iter()

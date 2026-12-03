@@ -11,6 +11,7 @@ pub(super) fn tech_line(tech_stack: &TechStack, language: &str) -> String {
         ("frontend", &tech_stack.frontend),
         ("backend", &tech_stack.backend),
         ("database", &tech_stack.database),
+        ("auth", &tech_stack.auth),
         ("deployment", &tech_stack.deployment),
     ]
     .into_iter()

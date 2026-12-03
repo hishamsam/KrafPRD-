@@ -668,10 +668,15 @@ pub fn QuestionsStep() -> impl IntoView {
                                 }
                             }).collect_view()}
                             {show_web.then(|| web_list.into_iter().take(5).map(|src| {
+                                let safe_href = if src.url.starts_with("https://") || src.url.starts_with("http://") {
+                                    src.url
+                                } else {
+                                    "#".to_string()
+                                };
                                 view! {
                                     <a
                                         class="rag-web-chip"
-                                        href=src.url
+                                        href=safe_href
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         title=src.snippet

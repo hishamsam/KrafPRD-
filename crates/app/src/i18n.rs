@@ -278,6 +278,18 @@ define_strings! {
     auth_email: "E-mel" / "Email",
     auth_password: "Kata Laluan" / "Password",
     auth_password_hint: "Minimum 8 aksara" / "Minimum 8 characters",
+    auth_or_email: "atau dengan e-mel" / "or with email",
+    auth_forgot_link: "Lupa kata laluan?" / "Forgot password?",
+    auth_forgot_title: "Tetapkan Semula Kata Laluan" / "Reset Password",
+    auth_forgot_send: "Hantar Pautan Tetapan Semula" / "Send Reset Link",
+    auth_reset_token_label: "Token Tetapan Semula" / "Reset Token",
+    auth_new_password: "Kata Laluan Baharu" / "New Password",
+    auth_reset_submit: "Simpan Kata Laluan Baharu" / "Save New Password",
+    auth_reset_success: "Kata laluan berjaya dikemas kini. Sila log masuk." / "Password updated. Please sign in.",
+    auth_back_to_login: "Kembali ke Log Masuk" / "Back to Sign In",
+    auth_have_token: "Sudah ada token?" / "Already have a token?",
+    auth_google_continue: "Teruskan dengan Google" / "Continue with Google",
+    auth_google_error: "Log masuk Google gagal atau dibatalkan. Sila cuba lagi." / "Google sign-in failed or was cancelled. Please try again.",
     auth_modal_title: "Akaun KrafPRD" / "KrafPRD Account",
     auth_modal_subtitle: "Simpan pelan dan sejarah PRD anda merentasi sesi." / "Save your plans and PRD history across sessions.",
     auth_signed_in_as: "Log masuk sebagai" / "Signed in as",
@@ -319,11 +331,8 @@ define_strings! {
     prd_pdf_upgrade_title: "Eksport PDF untuk Pelanggan & Premium Percuma" / "PDF Export for Subscribers & Free Premium",
     prd_pdf_upgrade_body: "Cetak atau simpan PRD anda sebagai PDF yang kemas (termasuk jadual & rajah Mermaid). Langgan RM 12/bulan untuk menyokong kos pengehosan VPS serta membuka eksport PDF, penjanaan PRD tanpa had, dan Handoff Ejen penuh." / "Print or save your PRD as a clean formatted PDF (including tables & Mermaid diagrams). Subscribe for RM 12/month to support VPS hosting and unlock PDF export, unlimited PRDs, and Full Agent Execution Handoff.",
 
-    nav_admin: "Admin" / "Admin",
     admin_title: "Panel Admin" / "Admin Panel",
     admin_subtitle: "Analitik platform, pengurusan tahap pengguna, dan had PRD Percuma." / "Platform analytics, user tier management, and Free Tier PRD limit.",
-    admin_back_dashboard: "Kembali ke Papan Pemuka" / "Back to Dashboard",
-    admin_analytics_title: "Analitik Platform" / "Platform Analytics",
     admin_stat_total_users: "Jumlah Pengguna" / "Total Users",
     admin_stat_active_subs: "Pelanggan Aktif" / "Active Subscribers",
     admin_stat_free_tier: "Pelan Percuma" / "Free Tier Users",
@@ -337,6 +346,7 @@ define_strings! {
     admin_search_btn: "Cari" / "Search",
     admin_users_empty: "Tiada pengguna ditemui." / "No users found.",
     admin_col_email: "E-mel" / "Email",
+    admin_col_role: "Peranan" / "Role",
     admin_col_tier: "Tahap" / "Tier",
     admin_col_status: "Status" / "Status",
     admin_col_prds: "PRD Digunakan" / "PRDs Used",
@@ -344,7 +354,9 @@ define_strings! {
     admin_grant_premium: "Beri Premium Percuma" / "Grant Free Premium",
     admin_revoke_premium: "Tukar ke Percuma" / "Set to Free",
     admin_tier_updated: "Tahap pengguna dikemas kini." / "User tier updated.",
+    admin_role_updated: "Peranan pengguna dikemas kini." / "User role updated.",
     role_admin: "Pentadbir" / "Admin",
+    role_user: "Pengguna" / "User",
 
     qr_pay_title: "Pembayaran Manual (Kod QR)" / "Manual Payment (QR Code)",
     qr_price_label: "Harga Langganan (RM / bulan)" / "Subscription Price (RM / month)",
@@ -373,6 +385,28 @@ define_strings! {
     admin_reject_btn: "Tolak" / "Reject",
     admin_payment_approved: "Pembayaran diluluskan & langganan 30 hari diaktifkan." / "Payment approved & 30-day subscription activated.",
     admin_payment_rejected: "Pembayaran ditolak." / "Payment rejected.",
+
+    terms_link: "Terma & Syarat" / "Terms & Conditions",
+    terms_footer_note: "Developed by Sham" / "Developed by Sham",
+    terms_auth_notice: "Dengan meneruskan, anda bersetuju dengan" / "By continuing, you agree to our",
+    terms_back: "Kembali ke Utama" / "Back to Home",
+    terms_title: "Terma & Syarat Penggunaan" / "Terms & Conditions",
+    terms_subtitle: "Sila baca terma berikut sebelum menggunakan aplikasi web KrafPRD." / "Please read the following terms before using the KrafPRD web application.",
+    terms_s1_title: "1. Penyediaan Perkhidmatan ('Sebagaimana Adanya')" / "1. Service Provided 'As Is'",
+    terms_s1_body: "Aplikasi web ini disediakan atas dasar 'sebagaimana adanya' dan 'sebagaimana tersedia' tanpa sebarang jaminan tersurat atau tersirat, termasuk ketepatan, kebolehpercayaan, atau kesesuaian untuk tujuan tertentu." / "This web application is provided on an 'as is' and 'as available' basis without warranties of any kind, express or implied, including accuracy, reliability, or fitness for a particular purpose.",
+    terms_s2_title: "2. Tanggungjawab Data Pengguna" / "2. User Data Responsibility",
+    terms_s2_body: "Pembangun aplikasi ini tidak bertanggungjawab ke atas sebarang kehilangan, kerosakan, pendedahan, atau kebocoran data yang anda masukkan, jana, atau simpan. Segala data, idea, dokumen PRD, tugasan, serta kunci API adalah tanggungjawab anda sepenuhnya, dan anda digalakkan untuk mengeksport serta membuat salinan sandaran secara berkala." / "The developer is not responsible for any loss, corruption, exposure, or breach of data you enter, generate, or store. All data, ideas, PRD documents, tasks, and API keys are solely your responsibility, and you are encouraged to export and back up your work regularly.",
+    terms_s3_title: "3. Hak Penyelenggaraan & Penutupan Aplikasi" / "3. Right to Maintain or Discontinue Service",
+    terms_s3_body: "Pembangun berhak sepenuhnya untuk mengubah suai, menggantung, atau menutup (shut down) aplikasi web ini pada bila-bila masa tanpa notis terlebih dahulu, termasuk sekiranya pembangun tidak lagi mampu menanggung kos pengehosan atau menyelenggaranya." / "The developer reserves the full right to modify, suspend, or shut down this web application at any time without prior notice, including if the developer is no longer able to cover hosting costs or maintain it.",
+    terms_s4_title: "4. Output AI & Kunci API Pihak Ketiga" / "4. AI Output & Third-Party API Keys",
+    terms_s4_body: "Kandungan yang dijana oleh model AI mungkin mengandungi ralat atau ketidaktepatan dan perlu disemak sebelum digunakan dalam produksi. Sebarang caj atau had penggunaan daripada penyedia AI pilihan anda (BYOM) adalah di bawah tanggungjawab anda sendiri." / "AI-generated content may contain errors or inaccuracies and must be reviewed before production use. Any usage charges or limits incurred through your chosen AI provider (BYOM) are your own responsibility.",
+    terms_s5_title: "5. Had Liabiliti" / "5. Limitation of Liability",
+    terms_s5_body: "Dalam apa jua keadaan, pembangun tidak akan menanggung sebarang liabiliti terhadap kerugian langsung, tidak langsung, sampingan, atau berbangkit akibat penggunaan atau ketidakupayaan menggunakan aplikasi web ini." / "In no event shall the developer be liable for any direct, indirect, incidental, or consequential damages arising from the use of or inability to use this web application.",
+
+    home_login_gate_title: "Log masuk diperlukan untuk mula" / "Sign in required to get started",
+    home_login_gate_desc: "Sila log masuk atau daftar akaun percuma terlebih dahulu untuk mencipta pelan, menjana PRD, dan menyimpan hasil kerja anda." / "Please sign in or register a free account first to create plans, generate PRDs, and save your work.",
+    home_login_gate_btn: "Log Masuk / Daftar" / "Sign In / Register",
+    home_login_required_toast: "Sila log masuk terlebih dahulu untuk menggunakan aplikasi ini." / "Please sign in first to use this application.",
 }
 
 pub fn strings(lang: Lang) -> &'static T {
@@ -458,7 +492,7 @@ pub struct TechLayer {
     pub en_desc: &'static str,
 }
 
-pub const TECH_LAYERS: [TechLayer; 4] = [
+pub const TECH_LAYERS: [TechLayer; 5] = [
     TechLayer {
         key: "frontend",
         icon: "layout",
@@ -470,10 +504,10 @@ pub const TECH_LAYERS: [TechLayer; 4] = [
     TechLayer {
         key: "backend",
         icon: "server",
-        ms_label: "Backend",
-        en_label: "Backend",
+        ms_label: "Backend & Rangka Kerja",
+        en_label: "Backend & Framework",
         ms_desc: "API, logik perniagaan, pengesahan & kerja latar",
-        en_desc: "REST/RPC API, business rules, auth & jobs",
+        en_desc: "REST/RPC API, business rules & background jobs",
     },
     TechLayer {
         key: "database",
@@ -482,6 +516,14 @@ pub const TECH_LAYERS: [TechLayer; 4] = [
         en_label: "Database",
         ms_desc: "Storan berstruktur, transaksi ACID, indeks & carian",
         en_desc: "Primary storage, relational integrity & queries",
+    },
+    TechLayer {
+        key: "auth",
+        icon: "key",
+        ms_label: "Pengesahan (Auth)",
+        en_label: "Auth & Security",
+        ms_desc: "Log masuk, OAuth/OIDC, sesi, passkey & kawalan akses",
+        en_desc: "Authentication, OAuth/OIDC, sessions, passkeys & RBAC",
     },
     TechLayer {
         key: "deployment",

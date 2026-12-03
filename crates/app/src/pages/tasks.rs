@@ -34,7 +34,7 @@ pub fn TasksWorkspace() -> impl IntoView {
     let purchasing = RwSignal::new(false);
     let progress = RwSignal::new(Option::<GenerateJob>::None);
     let skills = HandoffSkillSelection::new();
-    let handoff_panel_open = RwSignal::new(true);
+    let handoff_panel_open = RwSignal::new(false);
     let handoff_preview_text = RwSignal::new(Option::<String>::None);
     let handoff_fetching = RwSignal::new(false);
 
@@ -859,7 +859,12 @@ pub fn TasksWorkspace() -> impl IntoView {
                                             type="checkbox"
                                             data-skill=key
                                             prop:checked=move || sig.get()
-                                            on:change=move |ev| sig.set(event_checked(&ev))
+                                            on:change=move |ev| {
+                                                sig.set(event_checked(&ev));
+                                                // A preview fetched for the previous selection
+                                                // must not linger and contradict the toggles.
+                                                handoff_preview_text.set(None);
+                                            }
                                         />
                                         <span>{move || label_fn(strings(lang.get()))}</span>
                                     </label>

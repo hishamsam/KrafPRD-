@@ -15,7 +15,9 @@ use crate::model::UserRow;
 use crate::routes::AppState;
 
 pub const SESSION_COOKIE_NAME: &str = "krafprd_session";
+pub const OAUTH_STATE_COOKIE_NAME: &str = "krafprd_oauth_state";
 pub const SESSION_TTL_DAYS: i64 = 30;
+pub const OAUTH_STATE_TTL_SECS: i64 = 600;
 
 pub fn normalize_email(raw: &str) -> String {
     raw.trim().to_lowercase()
@@ -66,13 +68,13 @@ pub fn hash_session_token(token: &str) -> String {
     hex
 }
 
-pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+pub fn extract_cookie(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
     for value in headers.get_all(COOKIE) {
         let Ok(raw) = value.to_str() else { continue };
         for part in raw.split(';') {
             let trimmed = part.trim();
             if let Some((name, val)) = trimmed.split_once('=') {
-                if name.trim() == SESSION_COOKIE_NAME {
+                if name.trim() == cookie_name {
                     let token = val.trim();
                     if !token.is_empty() {
                         return Some(token.to_string());
@@ -84,15 +86,25 @@ pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-pub fn build_session_cookie(token: &str, max_age_secs: i64, origin: &str) -> String {
+pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+    extract_cookie(headers, SESSION_COOKIE_NAME)
+}
+
+pub fn extract_oauth_state_cookie(headers: &HeaderMap) -> Option<String> {
+    extract_cookie(headers, OAUTH_STATE_COOKIE_NAME)
+}
+
+pub fn build_cookie(name: &str, value: &str, max_age_secs: i64, origin: &str) -> String {
     let secure = if origin.starts_with("https://") {
         "; Secure"
     } else {
         ""
     };
-    format!(
-        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure}"
-    )
+    format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure}")
+}
+
+pub fn build_session_cookie(token: &str, max_age_secs: i64, origin: &str) -> String {
+    build_cookie(SESSION_COOKIE_NAME, token, max_age_secs, origin)
 }
 
 pub fn set_session_cookie(headers: &mut HeaderMap, token: &str, origin: &str) {
@@ -104,6 +116,19 @@ pub fn set_session_cookie(headers: &mut HeaderMap, token: &str, origin: &str) {
 
 pub fn clear_session_cookie(headers: &mut HeaderMap, origin: &str) {
     if let Ok(val) = build_session_cookie("", 0, origin).parse() {
+        headers.append(SET_COOKIE, val);
+    }
+}
+
+pub fn set_oauth_state_cookie(headers: &mut HeaderMap, state: &str, origin: &str) {
+    if let Ok(val) = build_cookie(OAUTH_STATE_COOKIE_NAME, state, OAUTH_STATE_TTL_SECS, origin).parse()
+    {
+        headers.append(SET_COOKIE, val);
+    }
+}
+
+pub fn clear_oauth_state_cookie(headers: &mut HeaderMap, origin: &str) {
+    if let Ok(val) = build_cookie(OAUTH_STATE_COOKIE_NAME, "", 0, origin).parse() {
         headers.append(SET_COOKIE, val);
     }
 }

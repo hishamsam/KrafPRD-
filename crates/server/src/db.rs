@@ -653,6 +653,20 @@ pub async fn remove_attachment(
 
 /// Record a paid artefact. `stripe_id` is unique so webhook retries are no-ops.
 /// Returns true only for the first insert.
+pub async fn record_stripe_event_if_new(pool: &SqlitePool, event_id: &str) -> AppResult<bool> {
+    if event_id.trim().is_empty() {
+        return Ok(true);
+    }
+    let res = sqlx::query(
+        "INSERT OR IGNORE INTO processed_stripe_events (id, created_at) VALUES (?, ?)",
+    )
+    .bind(event_id)
+    .bind(now_iso())
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 pub async fn insert_entitlement(
     pool: &SqlitePool,
     plan_id: &str,
@@ -1191,6 +1205,88 @@ pub async fn delete_session(pool: &SqlitePool, token_hash: &str) -> AppResult<()
     Ok(())
 }
 
+pub async fn create_password_reset_token(
+    pool: &SqlitePool,
+    token_hash: &str,
+    user_id: &str,
+    expires_at: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO password_reset_tokens (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(token_hash)
+    .bind(user_id)
+    .bind(expires_at)
+    .bind(now_iso())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn find_valid_password_reset_user(
+    pool: &SqlitePool,
+    token_hash: &str,
+    now_iso_str: &str,
+) -> AppResult<Option<String>> {
+    let user_id = sqlx::query_scalar::<_, String>(
+        "SELECT user_id FROM password_reset_tokens WHERE id = ? AND used_at IS NULL AND expires_at > ?",
+    )
+    .bind(token_hash)
+    .bind(now_iso_str)
+    .fetch_optional(pool)
+    .await?;
+    Ok(user_id)
+}
+
+pub async fn consume_password_reset_and_update_password(
+    pool: &SqlitePool,
+    token_hash: &str,
+    user_id: &str,
+    new_password_hash: &str,
+) -> AppResult<bool> {
+    let ts = now_iso();
+    let mut tx = pool.begin().await?;
+    let res = sqlx::query(
+        "UPDATE password_reset_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL",
+    )
+    .bind(&ts)
+    .bind(token_hash)
+    .execute(&mut *tx)
+    .await?;
+    if res.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
+        .bind(new_password_hash)
+        .bind(&ts)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    // Revoke all active sessions so any stolen session cookie is invalidated.
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub async fn update_user_password_hash(
+    pool: &SqlitePool,
+    user_id: &str,
+    password_hash: &str,
+) -> AppResult<()> {
+    let ts = now_iso();
+    sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
+        .bind(password_hash)
+        .bind(&ts)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub const DEFAULT_FREE_PRD_LIMIT: i64 = 2;
 
 pub async fn get_free_prd_limit(pool: &SqlitePool) -> AppResult<i64> {
@@ -1272,6 +1368,24 @@ pub async fn update_user_role(pool: &SqlitePool, user_id: &str, role: &str) -> A
         .execute(pool)
         .await?;
     Ok(())
+}
+
+pub async fn update_user_role_returning(
+    pool: &SqlitePool,
+    user_id: &str,
+    role: &str,
+) -> AppResult<Option<UserRow>> {
+    let ts = now_iso();
+    let res = sqlx::query("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")
+        .bind(role)
+        .bind(&ts)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    find_user_by_id(pool, user_id).await
 }
 
 pub async fn update_user_tier_override(

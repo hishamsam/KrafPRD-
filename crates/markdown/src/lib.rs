@@ -506,8 +506,7 @@ pub fn render_markdown(markdown: &str) -> String {
                 || current_trimmed.starts_with('#')
                 || current_trimmed.starts_with("```")
                 || current_trimmed.starts_with('>')
-                || current_trimmed.starts_with("- ")
-                || current_trimmed.starts_with("* ")
+                || is_bullet_item(current_trimmed)
                 || is_ordered_item(current_trimmed)
                 || (current_trimmed.contains('|')
                     && i + 1 < lines.len()
@@ -520,6 +519,11 @@ pub fn render_markdown(markdown: &str) -> String {
         }
         if !paragraph.is_empty() {
             out.push_str(&format!("<p>{}</p>", inline(&paragraph.join(" "))));
+        } else if i < lines.len() {
+            // Defensive progress guarantee: never stall on an unconsumed line
+            // (e.g. a bare `#` / `###` mid-stream or a `#######` level-7 line).
+            out.push_str(&format!("<p>{}</p>", inline(lines[i].trim())));
+            i += 1;
         }
     }
 
@@ -672,5 +676,12 @@ mod tests {
         assert!(html.contains("SSH_UNREACHABLE/SSH_AUTH_FAILED"));
         assert!(!html.contains("<em>UNREACHABLE"));
         assert!(html.contains("<em>penting</em>"));
+    }
+
+    #[test]
+    fn does_not_hang_on_bare_hashes_or_deep_headings_mid_stream() {
+        let html = render_markdown("# Tajuk\n\n##\n### \n####### Terlalu dalam\n+ item");
+        assert!(html.contains("<h1 id=\"tajuk\">Tajuk</h1>"));
+        assert!(html.contains("<li>item</li>"));
     }
 }

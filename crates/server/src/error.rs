@@ -67,13 +67,13 @@ impl IntoResponse for AppError {
 impl From<sqlx::Error> for AppError {
     fn from(err: sqlx::Error) -> Self {
         tracing::error!(error = %err, "database error");
-        Self::internal(format!("Database error: {err}"))
+        Self::internal("Database error")
     }
 }
 
 /// Connection failures are user-configuration problems, not model failures.
 /// Replacing the raw `reqwest` text with an actionable message keeps the
-/// details (the URL that failed) while telling the user what to check.
+/// details (the sanitized host that failed) while telling the user what to check.
 fn connection_error_message(url: Option<&str>) -> String {
     match url {
         Some(url) => format!(
@@ -90,11 +90,18 @@ fn connection_error_message(url: Option<&str>) -> String {
 impl From<reqwest::Error> for AppError {
     fn from(err: reqwest::Error) -> Self {
         if err.is_connect() || err.is_timeout() {
-            let endpoint = err.url().map(|url| url.to_string());
+            let endpoint = err.url().map(|u| {
+                let host = u.host_str().unwrap_or("");
+                match u.port() {
+                    Some(p) => format!("{}://{host}:{p}", u.scheme()),
+                    None => format!("{}://{host}", u.scheme()),
+                }
+            });
             return Self::upstream(connection_error_message(endpoint.as_deref()))
                 .with_code("LLM_UNREACHABLE");
         }
-        Self::upstream(format!("Upstream request failed: {err}"))
+        tracing::error!(error = %err, "upstream reqwest error");
+        Self::upstream("Upstream request failed")
     }
 }
 

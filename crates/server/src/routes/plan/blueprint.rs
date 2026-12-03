@@ -242,6 +242,7 @@ pub(super) async fn recommend_tech(
         "frontend": field("frontend"),
         "backend": field("backend"),
         "database": field("database"),
+        "auth": field("auth"),
         "deployment": field("deployment"),
         "rationale": field("rationale"),
     })))

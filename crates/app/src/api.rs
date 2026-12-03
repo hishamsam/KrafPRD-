@@ -125,6 +125,18 @@ pub async fn update_admin_user_tier(
     Ok(res.user)
 }
 
+pub async fn update_admin_user_role(
+    user_id: &str,
+    role: &str,
+) -> Result<AdminUserSummary, String> {
+    let res: AdminUpdateUserResponse = patch(
+        &format!("/admin/users/{user_id}/role"),
+        &serde_json::json!({ "role": role }),
+    )
+    .await?;
+    Ok(res.user)
+}
+
 pub async fn get_admin_settings() -> Result<AdminSettingsResponse, String> {
     get("/admin/settings").await
 }
@@ -277,6 +289,19 @@ pub async fn auth_register(email: &str, password: &str) -> Result<AuthResponse, 
 
 pub async fn auth_login(email: &str, password: &str) -> Result<AuthResponse, String> {
     post("/auth/login", &serde_json::json!({ "email": email, "password": password })).await
+}
+
+pub async fn auth_forgot_password(email: &str) -> Result<ForgotPasswordResponse, String> {
+    post("/auth/forgot-password", &serde_json::json!({ "email": email })).await
+}
+
+pub async fn auth_reset_password(token: &str, new_password: &str) -> Result<(), String> {
+    let _: Value = post(
+        "/auth/reset-password",
+        &serde_json::json!({ "token": token, "new_password": new_password }),
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn auth_logout() -> Result<(), String> {

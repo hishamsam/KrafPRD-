@@ -184,7 +184,14 @@ fn urlencode(form: &[(&str, String)]) -> String {
 
 /// Stripe's scheme: `t=<unix>,v1=<hex hmac-sha256(secret, "<t>.<body>")>`.
 /// Several `v1` values may be present (secret rotation); any match passes.
-pub fn verify_signature(secret: &str, header: &str, payload: &[u8]) -> bool {
+/// Enforces a replay tolerance window when `max_age_secs > 0`.
+pub fn verify_signature_with_tolerance(
+    secret: &str,
+    header: &str,
+    payload: &[u8],
+    now_unix: i64,
+    max_age_secs: i64,
+) -> bool {
     if secret.is_empty() {
         return false;
     }
@@ -200,6 +207,14 @@ pub fn verify_signature(secret: &str, header: &str, payload: &[u8]) -> bool {
     let Some(timestamp) = timestamp else {
         return false;
     };
+    if max_age_secs > 0 {
+        let Ok(ts) = timestamp.trim().parse::<i64>() else {
+            return false;
+        };
+        if (now_unix - ts).abs() > max_age_secs {
+            return false;
+        }
+    }
     let mut signed = Vec::with_capacity(timestamp.len() + 1 + payload.len());
     signed.extend_from_slice(timestamp.as_bytes());
     signed.push(b'.');
@@ -210,6 +225,11 @@ pub fn verify_signature(secret: &str, header: &str, payload: &[u8]) -> bool {
     signatures
         .iter()
         .any(|sig| constant_time_eq(sig.as_bytes(), expected_hex.as_bytes()))
+}
+
+#[cfg(test)]
+pub fn verify_signature(secret: &str, header: &str, payload: &[u8]) -> bool {
+    verify_signature_with_tolerance(secret, header, payload, 0, 0)
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

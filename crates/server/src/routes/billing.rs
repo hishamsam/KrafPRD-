@@ -169,6 +169,7 @@ async fn entitlements(
     OptionalAuthUser(user): OptionalAuthUser,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    crate::routes::plan::require_plan_access(&state, &plan_id, user.as_ref()).await?;
     let user_premium = user.as_ref().is_some_and(|u| u.is_premium());
     let mut flags = serde_json::Map::new();
     for feature in FEATURES {
@@ -242,12 +243,24 @@ async fn webhook(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
 
-    if !billing::verify_signature(&state.config.billing.webhook_secret, signature, &body) {
-        tracing::warn!("rejected stripe webhook with bad signature");
+    let now_unix = chrono::Utc::now().timestamp();
+    if !billing::verify_signature_with_tolerance(
+        &state.config.billing.webhook_secret,
+        signature,
+        &body,
+        now_unix,
+        300,
+    ) {
+        tracing::warn!("rejected stripe webhook with bad or expired signature");
         return Err(AppError::unauthorized("Invalid Stripe signature").with_code("BAD_SIGNATURE"));
     }
 
     let event: Value = serde_json::from_slice(&body)?;
+    if let Some(event_id) = event.get("id").and_then(Value::as_str) {
+        if !db::record_stripe_event_if_new(&state.pool, event_id).await? {
+            return Ok(Json(json!({ "received": true, "duplicate": true })));
+        }
+    }
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
     let obj = event
         .get("data")
@@ -390,7 +403,7 @@ mod tests {
     use tower::ServiceExt;
 
     fn sign_stripe(secret: &str, payload: &[u8]) -> String {
-        let timestamp = "1700000000";
+        let timestamp = chrono::Utc::now().timestamp().to_string();
         let mut signed = timestamp.as_bytes().to_vec();
         signed.push(b'.');
         signed.extend_from_slice(payload);

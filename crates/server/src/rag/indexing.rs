@@ -159,6 +159,7 @@ pub async fn sync_plan_index(
         ("Frontend", &plan.tech_stack.frontend),
         ("Backend", &plan.tech_stack.backend),
         ("Database", &plan.tech_stack.database),
+        ("Auth", &plan.tech_stack.auth),
         ("Deployment", &plan.tech_stack.deployment),
     ]
     .into_iter()

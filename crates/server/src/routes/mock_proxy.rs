@@ -55,7 +55,7 @@ async fn forward(State(state): State<AppState>, request: Request) -> Response {
     for (name, value) in request.headers() {
         if matches!(
             name.as_str(),
-            "host" | "content-length" | "accept-encoding" | "connection"
+            "host" | "content-length" | "accept-encoding" | "connection" | "cookie" | "authorization"
         ) {
             continue;
         }
@@ -64,9 +64,9 @@ async fn forward(State(state): State<AppState>, request: Request) -> Response {
         }
     }
 
-    let body = axum::body::to_bytes(request.into_body(), 8 * 1024 * 1024)
-        .await
-        .unwrap_or_default();
+    let Ok(body) = axum::body::to_bytes(request.into_body(), 4 * 1024 * 1024).await else {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "Request body too large").into_response();
+    };
 
     let upstream_response = match proxy_client()
         .request(method, &url)
@@ -77,11 +77,8 @@ async fn forward(State(state): State<AppState>, request: Request) -> Response {
     {
         Ok(response) => response,
         Err(error) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("mock upstream error: {error}"),
-            )
-                .into_response()
+            tracing::warn!(error = %error, "mock upstream request failed");
+            return (StatusCode::BAD_GATEWAY, "mock upstream error").into_response();
         }
     };
 
@@ -99,7 +96,6 @@ async fn forward(State(state): State<AppState>, request: Request) -> Response {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

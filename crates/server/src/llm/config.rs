@@ -18,6 +18,7 @@ pub(super) fn http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .read_timeout(std::time::Duration::from_secs(120))
             .connect_timeout(std::time::Duration::from_secs(30))
             .pool_max_idle_per_host(8)
@@ -213,17 +214,74 @@ pub fn resolve_llm_config(
     }
 }
 
+fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00 // unique local fc00::/7
+                || (v6.segments()[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+        }
+    }
+}
+
+fn allow_local_llm() -> bool {
+    cfg!(test)
+        || std::env::var("ALLOW_LOCAL_LLM")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 pub fn assert_ready(cfg: &LlmConfig) -> AppResult<()> {
     if cfg.base_url.is_empty() {
         return Err(AppError::bad_request("Base URL model belum ditetapkan.")
             .with_code("MISSING_BASE_URL"));
     }
-    if reqwest::Url::parse(&cfg.base_url).is_err() {
+    let Ok(parsed) = reqwest::Url::parse(&cfg.base_url) else {
         return Err(AppError::bad_request(format!(
             "Base URL API tidak sah: \"{}\". Pastikan ia bermula dengan http:// atau https://.",
             cfg.base_url
         ))
         .with_code("INVALID_BASE_URL"));
+    };
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(AppError::bad_request(
+            "Base URL API mestilah http:// atau https:// tanpa kelayakan dalam URL.",
+        )
+        .with_code("INVALID_BASE_URL"));
+    }
+    if !allow_local_llm() {
+        let host = parsed.host_str().unwrap_or("").trim_end_matches('.');
+        let is_local_name = host.eq_ignore_ascii_case("localhost")
+            || host.to_ascii_lowercase().ends_with(".localhost")
+            || host.to_ascii_lowercase().ends_with(".local")
+            || host.to_ascii_lowercase().ends_with(".internal");
+        if is_local_name {
+            return Err(AppError::bad_request(
+                "Base URL tidak boleh menghala ke hos tempatan atau rangkaian dalaman.",
+            )
+            .with_code("INVALID_BASE_URL"));
+        }
+        if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+            if is_disallowed_ip(ip) {
+                return Err(AppError::bad_request(
+                    "Base URL tidak boleh menghala ke alamat IP peribadi atau tempatan.",
+                )
+                .with_code("INVALID_BASE_URL"));
+            }
+        }
     }
     if cfg.model.is_empty() {
         return Err(

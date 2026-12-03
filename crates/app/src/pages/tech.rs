@@ -13,59 +13,99 @@ fn options_for(key: &str) -> &'static [&'static str] {
     match key {
         "frontend" => &[
             "Next.js",
+            "TanStack Start",
             "React (Vite)",
+            "Remix / React Router v7",
             "Vue 3 (Vite)",
             "Nuxt",
             "SvelteKit",
             "Angular",
-            "Flutter",
-            "React Native (Expo)",
+            "SolidStart",
+            "Qwik",
             "Astro",
             "HTMX + Alpine.js",
+            "Flutter",
+            "React Native (Expo)",
+            "Tauri (Desktop / Mobile)",
             "Leptos (Rust WASM)",
+            "Dioxus (Rust)",
             "Yew (Rust WASM)",
         ],
         "backend" => &[
-            "Node.js (Express)",
+            "Laravel Rust (laravel-rust)",
+            "Rust (Axum)",
+            "Rust (Actix Web)",
+            "Rust (Rocket / Loco)",
+            "PHP (Laravel)",
             "Node.js (Fastify)",
+            "Node.js (Express)",
+            "Hono (TypeScript / Edge)",
+            "ElysiaJS (Bun)",
             "NestJS",
             "Python (FastAPI)",
             "Python (Django)",
             "Go (Chi / Fiber)",
-            "Rust (Axum)",
-            "Rust (Actix Web)",
+            "Go (Gin / Echo)",
+            "Elixir (Phoenix)",
             "Java (Spring Boot)",
-            "PHP (Laravel)",
             "Ruby on Rails",
             ".NET (ASP.NET Core)",
             "Supabase (BaaS)",
+            "Convex (Realtime BaaS)",
+            "Appwrite (BaaS)",
             "Firebase",
         ],
         "database" => &[
             "PostgreSQL",
+            "Neon (Serverless Postgres)",
+            "Supabase (Postgres)",
             "MySQL / MariaDB",
+            "PlanetScale (Vitess)",
             "SQLite",
+            "Turso (libSQL / Edge SQLite)",
+            "Cloudflare D1",
             "MongoDB",
             "Redis",
-            "Supabase (Postgres)",
+            "Upstash Redis",
+            "SurrealDB",
             "Firebase Firestore",
             "DynamoDB",
             "CockroachDB",
             "ClickHouse",
+            "DuckDB",
+        ],
+        "auth" => &[
+            "Better Auth",
+            "Clerk",
+            "Auth.js (NextAuth)",
+            "Supabase Auth",
+            "Firebase Auth",
+            "Lucia / Arctic (OAuth)",
+            "WorkOS / AuthKit",
+            "Keycloak (Self-hosted OIDC)",
+            "Auth0",
+            "Kinde",
+            "Passkeys / WebAuthn + JWT",
+            "Custom Session / Argon2 + HttpOnly Cookie",
         ],
         _ => &[
             "Vercel",
-            "Netlify",
+            "Laravel Cloud",
             "Railway",
             "Fly.io",
+            "Cloudflare Pages / Workers",
+            "Coolify (Self-hosted PaaS)",
+            "Dokploy (Self-hosted PaaS)",
+            "Docker / VPS",
+            "Hetzner + Docker",
+            "Netlify",
             "Render",
             "AWS (EC2 / ECS)",
             "Google Cloud Run",
             "Azure App Service",
             "DigitalOcean",
-            "Docker / VPS",
+            "Deno Deploy",
             "Kubernetes",
-            "Cloudflare Pages / Workers",
         ],
     }
 }
@@ -96,6 +136,7 @@ pub fn TechStep() -> impl IntoView {
     initial_stack.frontend = clean_tech_value(&initial_stack.frontend);
     initial_stack.backend = clean_tech_value(&initial_stack.backend);
     initial_stack.database = clean_tech_value(&initial_stack.database);
+    initial_stack.auth = clean_tech_value(&initial_stack.auth);
     initial_stack.deployment = clean_tech_value(&initial_stack.deployment);
 
     let stack = RwSignal::new(initial_stack);
@@ -122,6 +163,7 @@ pub fn TechStep() -> impl IntoView {
                             frontend: clean_tech_value(&result.frontend),
                             backend: clean_tech_value(&result.backend),
                             database: clean_tech_value(&result.database),
+                            auth: clean_tech_value(&result.auth),
                             deployment: clean_tech_value(&result.deployment),
                         });
                         rationale.set(Some(result.rationale));
@@ -139,6 +181,7 @@ pub fn TechStep() -> impl IntoView {
             stack.frontend,
             stack.backend,
             stack.database,
+            stack.auth,
             stack.deployment,
         ]
         .iter()
@@ -163,6 +206,7 @@ pub fn TechStep() -> impl IntoView {
                         "frontend" => stack.frontend.clone(),
                         "backend" => stack.backend.clone(),
                         "database" => stack.database.clone(),
+                        "auth" => stack.auth.clone(),
                         _ => stack.deployment.clone(),
                     }
                 });
@@ -173,6 +217,7 @@ pub fn TechStep() -> impl IntoView {
                         "frontend" => stack.frontend = value.clone(),
                         "backend" => stack.backend = value.clone(),
                         "database" => stack.database = value.clone(),
+                        "auth" => stack.auth = value.clone(),
                         _ => stack.deployment = value.clone(),
                     });
                 });
@@ -226,6 +271,7 @@ pub fn TechStep() -> impl IntoView {
                     "frontend" => current.frontend.as_str(),
                     "backend" => current.backend.as_str(),
                     "database" => current.database.as_str(),
+                    "auth" => current.auth.as_str(),
                     _ => current.deployment.as_str(),
                 });
                 let unset = val.is_empty();

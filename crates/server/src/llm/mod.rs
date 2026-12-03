@@ -28,6 +28,12 @@ pub(crate) fn next_step_down_cap(current_max: u32) -> Option<u32> {
         .find(|&cap| cap < current_max)
 }
 
+/// Gateway-level failures (502/503/504) are usually momentary; a bounded
+/// retry succeeds without the caller ever seeing the outage.
+pub(crate) fn is_transient_upstream(err: &AppError) -> bool {
+    err.code == Some("LLM_TRANSIENT")
+}
+
 pub(crate) fn is_max_tokens_rejected(err: &AppError) -> bool {
     let lower = err.message.to_ascii_lowercase();
     (lower.contains("400") || lower.contains("422") || lower.contains("invalid"))

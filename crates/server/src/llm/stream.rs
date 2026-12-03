@@ -5,7 +5,7 @@ use super::config::{
 };
 use super::protocols::run_protocol_stream;
 use super::thinking::{strip_think_blocks, ThinkFilter};
-use super::{complete, is_max_tokens_rejected, next_step_down_cap, LlmConfig, Msg, StreamOutcome};
+use super::{complete, is_max_tokens_rejected, is_transient_upstream, next_step_down_cap, LlmConfig, Msg, StreamOutcome};
 
 pub(super) fn is_length_stop(reason: Option<&str>) -> bool {
     let Some(r) = reason else {
@@ -196,6 +196,7 @@ async fn run_protocol_stream_with_fallback(
     sink: &mut (dyn FnMut(&str) + Send),
 ) -> AppResult<(StreamOutcome, u32)> {
     let mut current_max = max_tokens;
+    let mut transient_retries = 0u32;
     loop {
         let mut emitted = false;
         let result = {
@@ -219,6 +220,24 @@ async fn run_protocol_stream_with_fallback(
                         "upstream rejected max_tokens, retrying with lower cap"
                     );
                     current_max = cap;
+                    continue;
+                }
+                return Err(err);
+            }
+            // Nothing emitted yet, so retrying is invisible to the client.
+            Err(err) if !emitted && is_transient_upstream(&err) => {
+                if transient_retries < 2 {
+                    transient_retries += 1;
+                    tracing::warn!(
+                        model = %cfg.model,
+                        attempt = transient_retries,
+                        error = %err.message,
+                        "transient upstream failure; retrying stream"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_secs(
+                        transient_retries as u64,
+                    ))
+                    .await;
                     continue;
                 }
                 return Err(err);

@@ -4,7 +4,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::auth::AdminAuth;
+use crate::auth::{AdminAuth, OptionalAuthUser};
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::model::{AdminUserSummary, ManualPaymentConfig};
@@ -15,6 +15,7 @@ pub fn router() -> Router<AppState> {
         .route("/admin/analytics", get(analytics))
         .route("/admin/users", get(list_users))
         .route("/admin/users/{id}/tier", patch(update_user_tier))
+        .route("/admin/users/{id}/role", patch(update_user_role))
         .route("/admin/settings", get(get_settings).put(update_settings))
         .route("/admin/payments", get(list_payments))
         .route("/admin/payments/{id}/approve", post(approve_payment))
@@ -32,6 +33,12 @@ struct UserSearchQuery {
 struct UpdateTierBody {
     #[serde(alias = "tier")]
     tier_override: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRoleBody {
+    role: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,6 +100,50 @@ async fn update_user_tier(
     })))
 }
 
+async fn update_user_role(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+    OptionalAuthUser(acting_user): OptionalAuthUser,
+    Path(user_id): Path<String>,
+    Json(body): Json<UpdateRoleBody>,
+) -> AppResult<Json<Value>> {
+    let role = match body.role.trim() {
+        "admin" => "admin",
+        "user" => "user",
+        _ => {
+            return Err(AppError::bad_request(
+                "Peranan tidak sah. Gunakan 'admin' atau 'user'. / Invalid role. Use 'admin' or 'user'.",
+            ));
+        }
+    };
+
+    if role == "user" {
+        if let Some(ref actor) = acting_user {
+            if actor.id == user_id {
+                return Err(AppError::bad_request(
+                    "Anda tidak boleh menurunkan peranan akaun anda sendiri. / You cannot demote your own account.",
+                ));
+            }
+        }
+        let target = db::find_user_by_id(&state.pool, &user_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("Pengguna tidak ditemui. / User not found."))?;
+        if state.config.is_admin_email(&target.email) {
+            return Err(AppError::bad_request(
+                "E-mel ini ditetapkan sebagai admin kekal dalam ADMIN_EMAILS. / This email is configured as a permanent admin in ADMIN_EMAILS.",
+            ));
+        }
+    }
+
+    let updated = db::update_user_role_returning(&state.pool, &user_id, role)
+        .await?
+        .ok_or_else(|| AppError::not_found("Pengguna tidak ditemui. / User not found."))?;
+
+    Ok(Json(json!({
+        "user": AdminUserSummary::from(updated),
+    })))
+}
+
 async fn get_settings(
     State(state): State<AppState>,
     _admin: AdminAuth,
@@ -126,6 +177,19 @@ async fn update_settings(
         if mp.price_rm.trim().is_empty() {
             return Err(AppError::bad_request(
                 "Harga RM tidak boleh kosong. / Price in RM cannot be empty.",
+            ));
+        }
+        let qr = mp.qr_image_url.trim();
+        let valid_qr = qr.is_empty()
+            || qr.starts_with("https://")
+            || qr.starts_with("data:image/png;base64,")
+            || qr.starts_with("data:image/jpeg;base64,")
+            || qr.starts_with("data:image/jpg;base64,")
+            || qr.starts_with("data:image/webp;base64,")
+            || qr.starts_with("data:image/gif;base64,");
+        if !valid_qr {
+            return Err(AppError::bad_request(
+                "URL gambar QR mestilah https:// atau data:image/*;base64. / QR image URL must be https:// or a base64 image data URI.",
             ));
         }
         db::set_manual_payment_config(&state.pool, mp).await?;
@@ -591,6 +655,87 @@ mod tests {
         assert_eq!(dash["effectiveTier"], "subscription");
         assert_eq!(dash["manualPaymentConfig"]["priceRm"], "15");
         assert_eq!(dash["paymentRequests"][0]["status"], "approved");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn admin_can_promote_and_demote_user_role() {
+        let (state, dir) = test_state("secret-admin-key", vec![]).await;
+        let app = test_app(state);
+        let (user_id, user_cookie) =
+            register_and_cookie(&app, "member@example.com", "password123").await;
+
+        // Non-admin cannot change role.
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/role"))
+                    .header(COOKIE, &user_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "role": "admin" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::FORBIDDEN);
+
+        // Admin promotes user -> admin.
+        let promote = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/role"))
+                    .header("x-admin-key", "secret-admin-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "role": "admin" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(promote.status(), StatusCode::OK);
+        let p_body: Value =
+            serde_json::from_slice(&to_bytes(promote.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(p_body["user"]["role"], "admin");
+
+        // Admin demotes admin -> user.
+        let demote = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/role"))
+                    .header("x-admin-key", "secret-admin-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "role": "user" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(demote.status(), StatusCode::OK);
+        let d_body: Value =
+            serde_json::from_slice(&to_bytes(demote.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(d_body["user"]["role"], "user");
+
+        // Invalid role returns 400.
+        let bad = app
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/role"))
+                    .header("x-admin-key", "secret-admin-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "role": "superadmin" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 
         let _ = std::fs::remove_dir_all(dir);
     }

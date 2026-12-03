@@ -567,6 +567,7 @@ pub(super) async fn task_status(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
     Path(task_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let status = normalize_task_status(body.get("status").and_then(Value::as_str).unwrap_or("todo"))?;
@@ -575,7 +576,18 @@ pub(super) async fn task_status(
             "Task not found / Tugas tidak ditemui",
         ));
     };
-    require_plan_access(&state, &existing.plan_id, user.as_ref()).await?;
+    // The handoff's board-sync curls run from a coding agent with no session
+    // cookie, so a valid handoff token for this plan authorizes the update.
+    let token_ok = match query.get("token").map(String::as_str).filter(|t| !t.is_empty()) {
+        Some(token) => matches!(
+            db::resolve_access_token(&state.pool, token, "handoff").await?,
+            Some(owner) if owner == existing.plan_id
+        ),
+        None => false,
+    };
+    if !token_ok {
+        require_plan_access(&state, &existing.plan_id, user.as_ref()).await?;
+    }
     let Some(task) = db::set_task_status(&state.pool, &task_id, status).await? else {
         return Err(AppError::not_found(
             "Task not found / Tugas tidak ditemui",

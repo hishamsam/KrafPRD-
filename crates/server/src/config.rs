@@ -48,6 +48,23 @@ impl Billing {
     }
 }
 
+/// Google OAuth 2.0 configuration.
+#[derive(Debug, Clone, Default)]
+pub struct GoogleOAuth {
+    pub client_id: String,
+    pub client_secret: String,
+    pub redirect_uri: String,
+    pub auth_url: String,
+    pub token_url: String,
+    pub userinfo_url: String,
+}
+
+impl GoogleOAuth {
+    pub fn enabled(&self) -> bool {
+        !self.client_id.is_empty() && !self.client_secret.is_empty()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub port: u16,
@@ -55,6 +72,12 @@ pub struct Config {
     pub static_dir: PathBuf,
     pub llm: LlmDefaults,
     pub billing: Billing,
+    pub google: GoogleOAuth,
+    /// Enables `/api/auth/register` and `/api/auth/login` alongside Google OAuth.
+    pub password_auth_enabled: bool,
+    /// Optional Resend API key for sending password-reset emails.
+    pub resend_api_key: String,
+    pub resend_from: String,
     /// Empty disables `X-Admin-Key` header auth (admin User role via `ADMIN_EMAILS` still works).
     pub admin_key: String,
     /// Comma-separated emails automatically elevated to `admin` role.
@@ -126,12 +149,42 @@ impl Config {
             .filter(|s| !s.is_empty())
             .collect();
 
+        let origin = trim_trailing_slashes(&env_or("APP_ORIGIN", "http://localhost:8787"));
+        let google_redirect_uri = env_or(
+            "GOOGLE_REDIRECT_URI",
+            format!("{origin}/api/auth/google/callback"),
+        );
+        let password_auth_enabled = match std::env::var("ALLOW_PASSWORD_AUTH") {
+            Ok(v) => matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
+            Err(_) => true,
+        };
+
         Self {
             port,
             data_dir,
             static_dir,
             admin_key: env_or("ADMIN_KEY", ""),
             admin_emails,
+            password_auth_enabled,
+            resend_api_key: env_or("RESEND_API_KEY", ""),
+            resend_from: env_or("RESEND_FROM", "KrafPRD <onboarding@resend.dev>"),
+            google: GoogleOAuth {
+                client_id: env_or("GOOGLE_CLIENT_ID", ""),
+                client_secret: env_or("GOOGLE_CLIENT_SECRET", ""),
+                redirect_uri: google_redirect_uri,
+                auth_url: env_or(
+                    "GOOGLE_AUTH_URL",
+                    "https://accounts.google.com/o/oauth2/v2/auth",
+                ),
+                token_url: env_or(
+                    "GOOGLE_TOKEN_URL",
+                    "https://oauth2.googleapis.com/token",
+                ),
+                userinfo_url: env_or(
+                    "GOOGLE_USERINFO_URL",
+                    "https://openidconnect.googleapis.com/v1/userinfo",
+                ),
+            },
             billing: Billing {
                 secret_key: env_or("STRIPE_SECRET_KEY", ""),
                 webhook_secret: env_or("STRIPE_WEBHOOK_SECRET", ""),
@@ -139,7 +192,7 @@ impl Config {
                 price_handoff: env_or("STRIPE_PRICE_HANDOFF", ""),
                 price_prd_bundle: env_or("STRIPE_PRICE_PRD_BUNDLE", ""),
                 price_both: env_or("STRIPE_PRICE_BOTH", ""),
-                origin: trim_trailing_slashes(&env_or("APP_ORIGIN", "http://localhost:8787")),
+                origin,
                 api_base: trim_trailing_slashes(&env_or(
                     "STRIPE_API_BASE",
                     "https://api.stripe.com/v1",
