@@ -703,7 +703,7 @@ pub fn QuestionsStep() -> impl IntoView {
                 let regenerate_empty = regenerate.clone();
                 move || (!generating.get() && questions.get().is_empty()).then(|| view! {
                     <div class="card center-pad">
-                        <Icon name="sparkles" size=22/>
+                        <Icon name="list" size=20/>
                         <p>{strings(lang.get()).q_empty}</p>
                         <button class="btn primary sm" on:click=regenerate_empty.clone()>
                             <Icon name="refresh"/>
@@ -752,7 +752,7 @@ pub fn QuestionsStep() -> impl IntoView {
                             {move || if following_up.get() {
                                 view! { <span class="spinner sm"></span> }.into_any()
                             } else {
-                                view! { <Icon name="sparkles" size=14/> }.into_any()
+                                view! { <Icon name="plus" size=16/> }.into_any()
                             }}
                             {move || if following_up.get() {
                                 strings(store.lang.get()).q_followup_busy.to_string()

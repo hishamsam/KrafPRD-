@@ -1,6 +1,5 @@
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
-use wasm_bindgen::{prelude::Closure, JsCast};
 
 use crate::components::*;
 use crate::i18n::{fill, strings, STARTERS};
@@ -11,18 +10,6 @@ use crate::utils::*;
 
 const MIN_CHARS: usize = 24;
 
-const TYPEWRITER_MS: [&str; 3] = [
-    "Contoh: \"Aplikasi penjejak perbelanjaan harian dengan resit WhatsApp, pengkategorian automatik dan papan pemuka aliran tunai...\"",
-    "Contoh: \"Portal tempahan klinik pergigian dengan giliran masa nyata, peringatan WhatsApp dan rekod pesakit...\"",
-    "Contoh: \"Sistem inventori kedai berbilang cawangan dengan imbasan kod bar mudah alih dan amaran stok rendah...\"",
-];
-
-const TYPEWRITER_EN: [&str; 3] = [
-    "Example: \"A daily expense tracker with WhatsApp receipt capture, automatic categorization, and a monthly cashflow dashboard...\"",
-    "Example: \"A dental clinic appointment booking portal with real-time queue status, patient records, and SMS reminders...\"",
-    "Example: \"A multi-branch retail inventory system with mobile barcode scanning, stock alerts, and supplier purchase orders...\"",
-];
-
 #[component]
 pub fn HomePage() -> impl IntoView {
     let store = use_store();
@@ -30,8 +17,6 @@ pub fn HomePage() -> impl IntoView {
     let lang = store.lang;
 
     let idea = RwSignal::new(String::new());
-    let focused = RwSignal::new(false);
-    let typed_preview = RwSignal::new(String::new());
     let submitting = RwSignal::new(false);
     let error = RwSignal::new(Option::<String>::None);
     let recent = RwSignal::new(Vec::<PlanSummary>::new());
@@ -49,88 +34,6 @@ pub fn HomePage() -> impl IntoView {
             recent.set(Vec::new());
         }
     });
-
-    // Typewriter motion for the example prompt overlay when the box is empty & unfocused.
-    {
-        let sample_idx = StoredValue::new_local(0usize);
-        let char_idx = StoredValue::new_local(0usize);
-        let deleting = StoredValue::new_local(false);
-        let pause_ticks = StoredValue::new_local(0u8);
-        let last_lang = StoredValue::new_local(lang.get_untracked());
-
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            let current_lang = lang.get_untracked();
-            if current_lang != last_lang.get_value() {
-                last_lang.set_value(current_lang);
-                char_idx.set_value(0);
-                deleting.set_value(false);
-                pause_ticks.set_value(0);
-                typed_preview.set(String::new());
-            }
-
-            if !idea.get_untracked().is_empty() || focused.get_untracked() {
-                return;
-            }
-
-            let samples = if current_lang == Lang::Ms {
-                &TYPEWRITER_MS
-            } else {
-                &TYPEWRITER_EN
-            };
-            let idx = sample_idx.get_value() % samples.len();
-            let target = samples[idx];
-            let total_chars = target.chars().count();
-
-            let p = pause_ticks.get_value();
-            if p > 0 {
-                pause_ticks.set_value(p - 1);
-                return;
-            }
-
-            if !deleting.get_value() {
-                let next = char_idx.get_value() + 1;
-                if next >= total_chars {
-                    typed_preview.set(target.to_string());
-                    char_idx.set_value(total_chars);
-                    deleting.set_value(true);
-                    pause_ticks.set_value(36);
-                } else {
-                    let slice: String = target.chars().take(next).collect();
-                    typed_preview.set(slice);
-                    char_idx.set_value(next);
-                }
-            } else {
-                let cur = char_idx.get_value();
-                if cur <= 2 {
-                    typed_preview.set(String::new());
-                    char_idx.set_value(0);
-                    deleting.set_value(false);
-                    sample_idx.set_value((idx + 1) % samples.len());
-                    pause_ticks.set_value(8);
-                } else {
-                    let next = cur.saturating_sub(2);
-                    let slice: String = target.chars().take(next).collect();
-                    typed_preview.set(slice);
-                    char_idx.set_value(next);
-                }
-            }
-        });
-
-        let interval_id = web_sys::window().and_then(|w| {
-            w.set_interval_with_callback_and_timeout_and_arguments_0(
-                cb.as_ref().unchecked_ref(),
-                42,
-            )
-            .ok()
-        });
-        let cb_holder = StoredValue::new_local(Some(cb));
-        on_cleanup(move || {
-            if let (Some(id), Some(w)) = (interval_id, web_sys::window()) {
-                w.clear_interval_with_handle(id);
-            }
-            cb_holder.set_value(None);
-        });
-    }
 
     let require_login = move || -> bool {
         if store.user.get_untracked().is_some() {
@@ -286,32 +189,32 @@ pub fn HomePage() -> impl IntoView {
                     <p class="hero-subtitle">{move || strings(lang.get()).home_subtitle}</p>
                     <ol class="workflow-strip" aria-label=move || strings(lang.get()).aria_workflow>
                         <li class="wf-node active" aria-current="step">
-                            <span class="wf-num">"1"</span>
+                            <span class="wf-num">"01"</span>
                             <span>{move || strings(lang.get()).nav_step_idea}</span>
                         </li>
-                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=14/></li>
                         <li class="wf-node">
-                            <span class="wf-num">"2"</span>
+                            <span class="wf-num">"02"</span>
                             <span>{move || strings(lang.get()).nav_step_discovery}</span>
                         </li>
-                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=14/></li>
                         <li class="wf-node">
-                            <span class="wf-num">"3"</span>
+                            <span class="wf-num">"03"</span>
                             <span>{move || strings(lang.get()).nav_step_tech}</span>
                         </li>
-                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=14/></li>
                         <li class="wf-node">
-                            <span class="wf-num">"4"</span>
+                            <span class="wf-num">"04"</span>
                             <span>{move || strings(lang.get()).nav_step_blueprint}</span>
                         </li>
-                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=14/></li>
                         <li class="wf-node">
-                            <span class="wf-num">"5"</span>
+                            <span class="wf-num">"05"</span>
                             <span>{move || strings(lang.get()).nav_step_prd}</span>
                         </li>
-                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=12/></li>
+                        <li class="wf-sep" aria-hidden="true"><Icon name="chevron-right" size=14/></li>
                         <li class="wf-node">
-                            <span class="wf-num">"6"</span>
+                            <span class="wf-num">"06"</span>
                             <span>{move || strings(lang.get()).nav_step_tasks}</span>
                         </li>
                     </ol>
@@ -329,18 +232,11 @@ pub fn HomePage() -> impl IntoView {
                             class="idea-input"
                             rows="5"
                             disabled=move || store.user.get().is_none()
+                            placeholder=move || strings(lang.get()).home_placeholder
                             prop:value=move || idea.get()
-                            on:focus=move |_| focused.set(true)
-                            on:blur=move |_| focused.set(false)
                             on:input=move |ev| idea.set(target_value(&ev))
                             on:keydown=on_keydown
                         ></textarea>
-                        <Show when=move || idea.get().is_empty() && !focused.get()>
-                            <div class="idea-ghost-typing" aria-hidden="true">
-                                <span>{move || typed_preview.get()}</span>
-                                <span class="typing-caret"></span>
-                            </div>
-                        </Show>
                     </div>
 
                     <Show when=move || store.user.get().is_none()>
@@ -448,7 +344,8 @@ pub fn HomePage() -> impl IntoView {
             <section class="starters">
                 <h2 class="section-title">{move || strings(lang.get()).home_starters_title}</h2>
                 <div class="starter-grid">
-                    {STARTERS.into_iter().map(|starter| {
+                    {STARTERS.into_iter().enumerate().map(|(i, starter)| {
+                        let code = format!("{:02}", i + 1);
                         view! {
                             <button
                                 class="starter-card"
@@ -458,16 +355,16 @@ pub fn HomePage() -> impl IntoView {
                                     }
                                 }
                             >
-                                <span class="starter-icon" aria-hidden="true"><Icon name="sparkles"/></span>
+                                <span class="starter-code" aria-hidden="true">{code}</span>
                                 <span class="starter-copy">
                                     <strong>{move || lang.get().pick(starter.ms_label, starter.en_label)}</strong>
                                     <span class="starter-preview">{move || {
                                         let text = lang.get().pick(starter.ms_idea, starter.en_idea);
-                                        let preview: String = text.chars().take(72).collect();
-                                        format!("{preview}...")
+                                        let preview: String = text.chars().take(76).collect();
+                                        format!("{preview}…")
                                     }}</span>
                                 </span>
-                                <span class="starter-arrow" aria-hidden="true"><Icon name="arrow-right" size=15/></span>
+                                <span class="starter-arrow" aria-hidden="true"><Icon name="arrow-right" size=16/></span>
                             </button>
                         }
                     }).collect_view()}

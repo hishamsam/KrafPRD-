@@ -93,7 +93,7 @@ pub fn TopBar(
                                             navigate(&target, Default::default());
                                         }
                                     >
-                                        <span class="step-dot">{index - 1}</span>
+                                        <span class="step-dot">{format!("{:02}", index - 1)}</span>
                                         <span class="step-label">{move || lang.get().pick(ms, en)}</span>
                                     </button>
                                 }

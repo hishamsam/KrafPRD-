@@ -201,14 +201,13 @@ pub fn DashboardPage() -> impl IntoView {
                     <main class="dash-shell">
                         <aside class="dash-rail">
                             <div class="dash-rail-brand">
-                                <span class="admin-sidebar-logo"><Icon name="logo" size=18/></span>
-                                <span class="dash-rail-brand-name">"KrafPRD"</span>
+                                <span class="dash-rail-brand-name">{move || lang.get().pick("Akaun", "Account")}</span>
                                 <span class="dash-rail-tier">{move || tier_label(lang.get(), &tier_sidebar)}</span>
                             </div>
 
                             <nav class="dash-rail-nav" aria-label="Dashboard">
                                 <div class="admin-sidebar-group">
-                                    <span class="admin-sidebar-heading">{move || lang.get().pick("MENU UTAMA", "MAIN MENU")}</span>
+                                    <span class="admin-sidebar-heading">{move || lang.get().pick("Menu utama", "Main menu")}</span>
                                     <button
                                         type="button"
                                         class=move || if active_tab.get() == DashTab::Overview { "admin-nav-item active" } else { "admin-nav-item" }
@@ -223,7 +222,7 @@ pub fn DashboardPage() -> impl IntoView {
                                             href="#dash-billing"
                                             on:click=move |_| active_tab.set(DashTab::Overview)
                                         >
-                                            <Icon name="sparkles" size=16/>
+                                            <Icon name="receipt" size=16/>
                                             <span>{move || strings(lang.get()).qr_pay_title}</span>
                                         </a>
                                     })}
@@ -240,7 +239,7 @@ pub fn DashboardPage() -> impl IntoView {
 
                                 {is_admin.then(|| view! {
                                     <div class="admin-sidebar-group">
-                                        <span class="admin-sidebar-heading">{move || lang.get().pick("PENTADBIR", "ADMIN")}</span>
+                                        <span class="admin-sidebar-heading">{move || lang.get().pick("Pentadbir", "Admin")}</span>
                                         <button
                                             type="button"
                                             class=move || if active_tab.get() == DashTab::AdminAnalyticsUsers { "admin-nav-item active" } else { "admin-nav-item" }
@@ -261,7 +260,7 @@ pub fn DashboardPage() -> impl IntoView {
                                 })}
 
                                 <div class="admin-sidebar-group">
-                                    <span class="admin-sidebar-heading">{move || lang.get().pick("RUANG KERJA", "WORKSPACE")}</span>
+                                    <span class="admin-sidebar-heading">{move || lang.get().pick("Ruang kerja", "Workspace")}</span>
                                     <a class="admin-nav-item" href="/">
                                         <Icon name="plus" size=16/>
                                         <span>{move || strings(lang.get()).dash_plans_create}</span>
@@ -304,7 +303,7 @@ pub fn DashboardPage() -> impl IntoView {
                                 </div>
                                 <div class="dashboard-header-actions">
                                     <a class="btn primary sm" href="/">
-                                        <Icon name="plus" size=15/>
+                                        <Icon name="plus" size=16/>
                                         {move || strings(lang.get()).dash_plans_create}
                                     </a>
                                 </div>
@@ -477,7 +476,6 @@ pub fn DashboardPage() -> impl IntoView {
                                                         disabled=move || billing_busy.get()
                                                         on:click=start_subscribe
                                                     >
-                                                        <Icon name="sparkles" size=15/>
                                                         {move || if billing_busy.get() {
                                                             strings(lang.get()).common_loading
                                                         } else {
@@ -545,7 +543,7 @@ pub fn DashboardPage() -> impl IntoView {
                                         <div class="dash-empty">
                                             <p class="muted">{move || strings(lang.get()).dash_plans_empty}</p>
                                             <a class="btn primary sm" href="/">
-                                                <Icon name="plus" size=15/>
+                                                <Icon name="plus" size=16/>
                                                 {move || strings(lang.get()).dash_plans_create}
                                             </a>
                                         </div>

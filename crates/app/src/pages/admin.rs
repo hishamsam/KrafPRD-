@@ -272,7 +272,7 @@ pub fn AdminWorkspace(section: Signal<AdminSection>) -> impl IntoView {
                                         <div class="admin-kpi-card">
                                             <div class="admin-kpi-top">
                                                 <span class="muted small">{move || strings(lang.get()).admin_stat_total_users}</span>
-                                                <span class="admin-kpi-icon"><Icon name="list" size=15/></span>
+                                                <span class="admin-kpi-icon"><Icon name="list" size=16/></span>
                                             </div>
                                             <strong class="admin-kpi-val tabular">{a.total_users}</strong>
                                             <span class="admin-kpi-sub muted small">{move || lang.get().pick("Akaun berdaftar", "Registered accounts")}</span>
@@ -280,7 +280,7 @@ pub fn AdminWorkspace(section: Signal<AdminSection>) -> impl IntoView {
                                         <div class="admin-kpi-card">
                                             <div class="admin-kpi-top">
                                                 <span class="muted small">{move || strings(lang.get()).admin_stat_active_subs}</span>
-                                                <span class="admin-kpi-icon accent"><Icon name="sparkles" size=15/></span>
+                                                <span class="admin-kpi-icon accent"><Icon name="receipt" size=16/></span>
                                             </div>
                                             <strong class="admin-kpi-val tabular">{a.active_subscribers}</strong>
                                             <span class="admin-kpi-sub muted small">"RM 12 / " {move || lang.get().pick("bulan", "mo")}</span>
@@ -288,7 +288,7 @@ pub fn AdminWorkspace(section: Signal<AdminSection>) -> impl IntoView {
                                         <div class="admin-kpi-card">
                                             <div class="admin-kpi-top">
                                                 <span class="muted small">{move || strings(lang.get()).admin_stat_free_tier}</span>
-                                                <span class="admin-kpi-icon"><Icon name="doc" size=15/></span>
+                                                <span class="admin-kpi-icon"><Icon name="doc" size=16/></span>
                                             </div>
                                             <strong class="admin-kpi-val tabular">{a.free_tier_users}</strong>
                                             <span class="admin-kpi-sub muted small">
@@ -298,7 +298,7 @@ pub fn AdminWorkspace(section: Signal<AdminSection>) -> impl IntoView {
                                         <div class="admin-kpi-card">
                                             <div class="admin-kpi-top">
                                                 <span class="muted small">{move || strings(lang.get()).admin_stat_total_prds}</span>
-                                                <span class="admin-kpi-icon"><Icon name="graph" size=15/></span>
+                                                <span class="admin-kpi-icon"><Icon name="graph" size=16/></span>
                                             </div>
                                             <strong class="admin-kpi-val tabular">{a.total_prds_generated}</strong>
                                             <span class="admin-kpi-sub muted small">

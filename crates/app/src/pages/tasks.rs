@@ -757,7 +757,7 @@ pub fn TasksWorkspace() -> impl IntoView {
                                 });
                             }
                         >
-                            <Icon name="sparkles"/>{move || if purchasing.get() {
+                            {move || if purchasing.get() {
                                 strings(lang.get()).common_loading
                             } else {
                                 strings(lang.get()).tasks_buy_handoff
@@ -811,7 +811,7 @@ pub fn TasksWorkspace() -> impl IntoView {
                     <h2>{move || strings(lang.get()).tasks_empty_title}</h2>
                     <p class="muted">{move || strings(lang.get()).tasks_empty_subtitle}</p>
                     <button class="btn primary" on:click=move |_| generate.run(())>
-                        <Icon name="sparkles"/>{move || strings(lang.get()).tasks_generate_now}
+                        <Icon name="tasks" size=16/>{move || strings(lang.get()).tasks_generate_now}
                     </button>
                 </div>
             </Show>

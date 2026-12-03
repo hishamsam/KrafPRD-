@@ -301,7 +301,7 @@ pub fn TechStep() -> impl IntoView {
                     class=move || if mode_ai.get() { "mode-card active" } else { "mode-card" }
                     on:click=move |_| mode_ai.set(true)
                 >
-                    <span class="mode-icon"><Icon name="sparkles"/></span>
+                    <span class="mode-icon"><Icon name="layers" size=16/></span>
                     <div class="mode-copy">
                         <strong>{move || strings(lang.get()).tech_ai_title}</strong>
                         <span class="muted small">{move || strings(lang.get()).tech_ai_desc}</span>
@@ -311,7 +311,7 @@ pub fn TechStep() -> impl IntoView {
                     class=move || if mode_ai.get() { "mode-card" } else { "mode-card active" }
                     on:click=move |_| mode_ai.set(false)
                 >
-                    <span class="mode-icon"><Icon name="settings"/></span>
+                    <span class="mode-icon"><Icon name="settings" size=16/></span>
                     <div class="mode-copy">
                         <strong>{move || strings(lang.get()).tech_manual_title}</strong>
                         <span class="muted small">{move || strings(lang.get()).tech_manual_desc}</span>
@@ -337,7 +337,7 @@ pub fn TechStep() -> impl IntoView {
                             {move || if recommending.get() {
                                 view! { <span class="spinner sm"></span> }.into_any()
                             } else {
-                                view! { <Icon name="sparkles"/> }.into_any()
+                                view! { <Icon name="layers" size=16/> }.into_any()
                             }}
                             {move || if recommending.get() {
                                 strings(lang.get()).tech_recommending.to_string()
@@ -348,7 +348,7 @@ pub fn TechStep() -> impl IntoView {
                     </div>
                     {move || rationale.get().map(|text| view! {
                         <div class="rationale">
-                            <Icon name="sparkles" size=16/>
+                            <Icon name="check" size=16/>
                             <div>
                                 <strong>{move || strings(lang.get()).tech_rationale_title}</strong>
                                 <p>{text}</p>

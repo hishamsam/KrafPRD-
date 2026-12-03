@@ -633,7 +633,7 @@ pub fn PrdStep() -> impl IntoView {
                     <Icon name="doc" size=28/>
                     <p class="muted">{move || strings(lang.get()).prd_empty}</p>
                     <button class="btn primary" on:click=move |_| generate_prd.run(())>
-                        <Icon name="sparkles"/>{move || strings(lang.get()).prd_generate_now}
+                        <Icon name="doc" size=16/>{move || strings(lang.get()).prd_generate_now}
                     </button>
                 </div>
             }
@@ -664,7 +664,7 @@ pub fn PrdStep() -> impl IntoView {
                     <Icon name="tasks" size=28/>
                     <p class="muted">{move || strings(lang.get()).tasks_empty_subtitle}</p>
                     <button class="btn primary" on:click=move |_| generate_tasks.run(())>
-                        <Icon name="sparkles"/>{move || strings(lang.get()).tasks_generate_now}
+                        <Icon name="tasks" size=16/>{move || strings(lang.get()).tasks_generate_now}
                     </button>
                 </div>
             }
@@ -1232,7 +1232,6 @@ pub fn PrdStep() -> impl IntoView {
                                             crate::components::start_subscription_checkout(store, upgrade_busy);
                                         }
                                     >
-                                        <Icon name="sparkles" size=15/>
                                         {move || if upgrade_busy.get() {
                                             strings(lang.get()).common_loading
                                         } else {
