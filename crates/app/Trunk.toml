@@ -5,11 +5,12 @@ release = false
 
 # wasm-opt is disabled in index.html (`data-wasm-opt="0"`): binaryen 131
 # rejects the reference-type/bulk-memory output emitted by rustc 1.100. The
-# release profile already applies LTO + opt-level="s" + strip.
+# release profile already applies LTO + opt-level="s" (without `strip = true`,
+# so wasm-bindgen can read the `target_features` custom section).
 
 
 [serve]
-address = "127.0.0.1"
+addresses = ["127.0.0.1"]
 port = 5173
 open = false
 
