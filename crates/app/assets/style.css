@@ -2431,6 +2431,9 @@ textarea.inline-input {
 .mermaid-frame.is-fullscreen {
   position: fixed;
   inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
   z-index: 90;
   margin: 0;
   border-radius: 0;
@@ -2442,11 +2445,19 @@ textarea.inline-input {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--bg-sunken);
   flex-wrap: wrap;
+  flex: 0 0 auto;
+}
+
+.mermaid-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 .mermaid-badge {
@@ -2455,7 +2466,17 @@ textarea.inline-input {
   color: var(--text-muted);
 }
 
-.mermaid-controls { display: inline-flex; align-items: center; gap: 4px; }
+.mermaid-hint {
+  font-size: 0.74rem;
+  color: var(--text-subtle);
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .mermaid-hint { display: none; }
+}
+
+.mermaid-controls { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 
 .mermaid-zoom {
   min-width: 44px;
@@ -2476,57 +2497,84 @@ textarea.inline-input {
   background: var(--bg-elev);
   color: var(--text);
   font-size: 0.76rem;
-  font-weight: 600;
-  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease;
+  font-weight: 500;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .mermaid-btn:hover { border-color: var(--line-strong); background: var(--bg); }
-.mermaid-btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.mermaid-btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 
 .mermaid-viewport {
+  position: relative;
   width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-height: 75vh;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 16px;
   background: var(--bg);
+  -webkit-overflow-scrolling: touch;
 }
 
 .mermaid-viewport.is-zoomed { cursor: grab; }
 .mermaid-viewport.is-grabbing { cursor: grabbing; user-select: none; }
+.mermaid-viewport.is-zoomed svg,
+.mermaid-viewport.is-grabbing svg { user-select: none; -webkit-user-select: none; }
 
 .mermaid-frame.is-fullscreen .mermaid-viewport {
   flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
+  max-height: none;
+  padding: 24px;
 }
 
-.mermaid-frame.is-fullscreen .mermaid-viewport.is-zoomed { display: block; }
+.mermaid-canvas {
+  display: flex;
+  min-width: 100%;
+  min-height: 100%;
+  width: max-content;
+  height: max-content;
+  align-items: center;
+  justify-content: center;
+}
 
 .graph-viewport {
   width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-height: 75vh;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 20px;
   background-color: var(--bg);
   background-image: radial-gradient(color-mix(in srgb, var(--line-strong) 45%, transparent) 1px, transparent 1px);
   background-size: 20px 20px;
 }
 
-.mermaid-frame.is-fullscreen .graph-viewport { flex: 1 1 auto; padding: 24px; }
+.mermaid-frame.is-fullscreen .graph-viewport { flex: 1 1 auto; max-height: none; padding: 24px; }
 
 .mermaid-frame .markdown pre.mermaid,
 .markdown .mermaid-frame pre.mermaid {
-  display: flex;
-  justify-content: center;
+  display: block;
+  width: max-content;
+  height: max-content;
+  margin: auto;
   background: transparent;
   border: 0;
   border-radius: 0;
   padding: 0;
-  margin: 0;
   overflow: visible;
   font-family: var(--mono);
   font-size: 0.8rem;
   white-space: pre;
+  line-height: 0;
+}
+
+.markdown .mermaid-frame pre.mermaid svg {
+  display: block;
+  max-width: none;
+  max-height: none;
+  flex-shrink: 0;
 }
 
 .markdown pre.mermaid {
