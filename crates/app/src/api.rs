@@ -137,6 +137,29 @@ pub async fn update_admin_user_role(
     Ok(res.user)
 }
 
+pub async fn update_admin_user_subscription(
+    user_id: &str,
+    subscription_status: &str,
+    current_period_end: Option<&str>,
+    extend_days: Option<i64>,
+) -> Result<AdminUserSummary, String> {
+    let mut payload = serde_json::json!({
+        "subscriptionStatus": subscription_status,
+    });
+    if let Some(date) = current_period_end {
+        payload["currentPeriodEnd"] = serde_json::json!(date);
+    }
+    if let Some(days) = extend_days {
+        payload["extendDays"] = serde_json::json!(days);
+    }
+    let res: AdminUpdateUserResponse = patch(
+        &format!("/admin/users/{user_id}/subscription"),
+        &payload,
+    )
+    .await?;
+    Ok(res.user)
+}
+
 pub async fn get_admin_settings() -> Result<AdminSettingsResponse, String> {
     get("/admin/settings").await
 }

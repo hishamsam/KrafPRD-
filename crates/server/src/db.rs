@@ -1406,6 +1406,30 @@ pub async fn update_user_tier_override(
     find_user_by_id(pool, user_id).await
 }
 
+pub async fn update_user_subscription_admin(
+    pool: &SqlitePool,
+    user_id: &str,
+    subscription_status: &str,
+    current_period_end: Option<&str>,
+) -> AppResult<Option<UserRow>> {
+    let ts = now_iso();
+    let res = sqlx::query(
+        "UPDATE users
+         SET subscription_status = ?, current_period_end = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(subscription_status)
+    .bind(current_period_end)
+    .bind(&ts)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    find_user_by_id(pool, user_id).await
+}
+
 pub async fn list_users_admin(
     pool: &SqlitePool,
     query: Option<&str>,
@@ -1440,16 +1464,34 @@ pub async fn list_users_admin(
 }
 
 pub async fn get_admin_analytics(pool: &SqlitePool) -> AppResult<crate::model::AdminAnalytics> {
-    let user_row = sqlx::query(
-        "SELECT
-            COUNT(*) AS total_users,
-            COALESCE(SUM(CASE WHEN subscription_status IN ('active', 'trialing') THEN 1 ELSE 0 END), 0) AS active_subscribers,
-            COALESCE(SUM(CASE WHEN tier_override = 'free_premium' THEN 1 ELSE 0 END), 0) AS free_premium_users,
-            COALESCE(SUM(CASE WHEN tier_override != 'free_premium' AND subscription_status NOT IN ('active', 'trialing') THEN 1 ELSE 0 END), 0) AS free_tier_users
-         FROM users",
+    let user_rows = sqlx::query(
+        "SELECT tier_override, subscription_status, current_period_end FROM users",
     )
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await?;
+
+    let mut total_users: i64 = 0;
+    let mut active_subscribers: i64 = 0;
+    let mut free_premium_users: i64 = 0;
+    let mut free_tier_users: i64 = 0;
+
+    for row in user_rows {
+        total_users += 1;
+        let tier_override: String = row.try_get("tier_override").unwrap_or_default();
+        let sub_status: String = row.try_get("subscription_status").unwrap_or_default();
+        let period_end: Option<String> = row.try_get("current_period_end").ok();
+        let active_sub = crate::model::is_subscription_active(&sub_status, period_end.as_deref());
+        let is_free_premium = tier_override == "free_premium";
+        if active_sub {
+            active_subscribers += 1;
+        }
+        if is_free_premium {
+            free_premium_users += 1;
+        }
+        if !is_free_premium && !active_sub {
+            free_tier_users += 1;
+        }
+    }
 
     let plans_row = sqlx::query("SELECT COUNT(*) AS total_plans FROM plans")
         .fetch_one(pool)
@@ -1459,10 +1501,10 @@ pub async fn get_admin_analytics(pool: &SqlitePool) -> AppResult<crate::model::A
         .await?;
 
     Ok(crate::model::AdminAnalytics {
-        total_users: user_row.try_get("total_users").unwrap_or(0),
-        active_subscribers: user_row.try_get("active_subscribers").unwrap_or(0),
-        free_tier_users: user_row.try_get("free_tier_users").unwrap_or(0),
-        free_premium_users: user_row.try_get("free_premium_users").unwrap_or(0),
+        total_users,
+        active_subscribers,
+        free_tier_users,
+        free_premium_users,
         total_plans: plans_row.try_get("total_plans").unwrap_or(0),
         total_prds_generated: docs_row.try_get("total_prds_generated").unwrap_or(0),
     })
@@ -1645,7 +1687,22 @@ pub async fn review_manual_payment(
     .await?;
 
     if approve {
-        let period_end = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+        let existing_end: Option<String> = sqlx::query_scalar(
+            "SELECT current_period_end FROM users WHERE id = ?",
+        )
+        .bind(&user_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        let now_utc = chrono::Utc::now();
+        let base = existing_end
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .filter(|dt| *dt > now_utc)
+            .unwrap_or(now_utc);
+        let period_end = (base + chrono::Duration::days(30))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         sqlx::query(
             "UPDATE users
              SET subscription_status = 'active', current_period_end = ?, updated_at = ?

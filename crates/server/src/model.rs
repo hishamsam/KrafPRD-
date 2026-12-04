@@ -432,19 +432,33 @@ pub struct UserRow {
     pub updated_at: String,
 }
 
-impl UserRow {
-    pub fn has_active_subscription(&self) -> bool {
-        if !matches!(self.subscription_status.as_str(), "active" | "trialing") {
-            return false;
-        }
-        if let Some(ref end_str) = self.current_period_end {
-            if !end_str.trim().is_empty() {
-                if let Ok(end_dt) = chrono::DateTime::parse_from_rfc3339(end_str) {
-                    return end_dt.with_timezone(&chrono::Utc) > chrono::Utc::now();
-                }
+pub fn is_subscription_active(subscription_status: &str, current_period_end: Option<&str>) -> bool {
+    if !matches!(subscription_status, "active" | "trialing") {
+        return false;
+    }
+    if let Some(end_str) = current_period_end {
+        if !end_str.trim().is_empty() {
+            if let Ok(end_dt) = chrono::DateTime::parse_from_rfc3339(end_str) {
+                return end_dt.with_timezone(&chrono::Utc) > chrono::Utc::now();
             }
         }
-        true
+    }
+    true
+}
+
+impl UserRow {
+    pub fn has_active_subscription(&self) -> bool {
+        is_subscription_active(&self.subscription_status, self.current_period_end.as_deref())
+    }
+
+    pub fn effective_subscription_status(&self) -> String {
+        if matches!(self.subscription_status.as_str(), "active" | "trialing")
+            && !self.has_active_subscription()
+        {
+            "expired".to_string()
+        } else {
+            self.subscription_status.clone()
+        }
     }
 
     pub fn is_premium(&self) -> bool {
@@ -491,12 +505,13 @@ pub struct PublicUser {
 
 impl From<UserRow> for PublicUser {
     fn from(row: UserRow) -> Self {
+        let subscription_status = row.effective_subscription_status();
         Self {
             id: row.id,
             email: row.email,
             role: row.role,
             tier_override: row.tier_override,
-            subscription_status: row.subscription_status,
+            subscription_status,
             current_period_end: row.current_period_end,
             prd_generations_used: row.prd_generations_used,
             created_at: row.created_at,
@@ -521,13 +536,14 @@ pub struct AdminUserSummary {
 impl From<UserRow> for AdminUserSummary {
     fn from(row: UserRow) -> Self {
         let effective_tier = row.effective_tier().to_string();
+        let subscription_status = row.effective_subscription_status();
         Self {
             id: row.id,
             email: row.email,
             role: row.role,
             tier_override: row.tier_override,
             effective_tier,
-            subscription_status: row.subscription_status,
+            subscription_status,
             current_period_end: row.current_period_end,
             prd_generations_used: row.prd_generations_used,
             created_at: row.created_at,

@@ -42,6 +42,8 @@ pub fn DashboardPage() -> impl IntoView {
     let billing_busy = RwSignal::new(false);
     let payment_ref = RwSignal::new(String::new());
     let payment_busy = RwSignal::new(false);
+    let show_manual_renew = RwSignal::new(false);
+    let refresh_tick = RwSignal::new(0u64);
 
     Effect::new(move |_| {
         if store.user.get().is_some_and(|u| u.role != "admin") {
@@ -63,6 +65,7 @@ pub fn DashboardPage() -> impl IntoView {
 
     Effect::new(move |_| {
         let current_user = store.user.get();
+        let _tick = refresh_tick.get();
         if current_user.is_none() {
             data.set(None);
             error.set(None);
@@ -182,6 +185,8 @@ pub fn DashboardPage() -> impl IntoView {
                 let has_customer = d.has_stripe_customer;
                 let manual_cfg = d.manual_payment_config.clone().unwrap_or_default();
                 let payment_requests = d.payment_requests.clone();
+                let has_pending_manual = payment_requests.iter().any(|r| r.status == "pending");
+                let is_manual_subscriber = is_premium && tier_str == "subscription" && !has_customer;
                 let plans = d.plans.clone();
                 let plan_count = plans.len();
                 let is_admin = d.user.role == "admin";
@@ -194,7 +199,9 @@ pub fn DashboardPage() -> impl IntoView {
                     .to_string();
                 let tier_sidebar = tier_str.clone();
                 let tier_kpi = tier_str.clone();
+                let is_free_premium_tier = tier_str == "free_premium";
                 let sub_status_kpi = sub_status.clone();
+                let sub_status_for_sub = sub_status.clone();
                 let period_end_kpi = period_end.clone();
 
                 view! {
@@ -314,9 +321,12 @@ pub fn DashboardPage() -> impl IntoView {
                                     DashTab::AdminPaymentsSettings => AdminSection::PaymentsSettings,
                                     _ => AdminSection::AnalyticsUsers,
                                 });
+                                let on_admin_change = Callback::new(move |()| {
+                                    refresh_tick.update(|n| *n += 1);
+                                });
                                 view! {
                                     <div style:display=move || if active_tab.get() != DashTab::Overview { "block" } else { "none" }>
-                                        <AdminWorkspace section=admin_section/>
+                                        <AdminWorkspace section=admin_section on_change=on_admin_change/>
                                     </div>
                                 }
                             })}
@@ -348,11 +358,51 @@ pub fn DashboardPage() -> impl IntoView {
                                     <div class="dash-summary-top">
                                         <span class="dash-summary-label">{move || strings(lang.get()).dash_sub_status}</span>
                                     </div>
-                                    <div class="dash-summary-val">{move || sub_status_label(lang.get(), &sub_status_kpi)}</div>
+                                    <div class="dash-summary-val">
+                                        {move || {
+                                            let l = lang.get();
+                                            let t = strings(l);
+                                            if matches!(sub_status_kpi.as_str(), "active" | "trialing") {
+                                                sub_status_label(l, &sub_status_kpi)
+                                            } else if is_free_premium_tier {
+                                                t.dash_status_free_premium
+                                            } else if sub_status_kpi == "expired" {
+                                                t.dash_status_expired
+                                            } else if has_pending_manual {
+                                                t.dash_status_pending_manual
+                                            } else {
+                                                sub_status_label(l, &sub_status_kpi)
+                                            }
+                                        }}
+                                    </div>
                                     <div class="dash-summary-sub muted small">
-                                        {move || match period_end_kpi.as_deref() {
-                                            Some(dt) if !dt.is_empty() => format_date_short(dt),
-                                            _ => strings(lang.get()).dash_no_due_date.to_string(),
+                                        {move || {
+                                            let l = lang.get();
+                                            let t = strings(l);
+                                            let date_opt = period_end_kpi
+                                                .as_deref()
+                                                .filter(|s| !s.trim().is_empty())
+                                                .map(format_date_short);
+                                            if matches!(sub_status_for_sub.as_str(), "active" | "trialing") {
+                                                match date_opt {
+                                                    Some(d) => fill(t.dash_valid_until, &[("date", &d)]),
+                                                    None => t.dash_active_no_expiry.to_string(),
+                                                }
+                                            } else if is_free_premium_tier {
+                                                t.dash_free_premium_note.to_string()
+                                            } else if sub_status_for_sub == "expired" {
+                                                match date_opt {
+                                                    Some(d) => fill(t.dash_ended_on, &[("date", &d)]),
+                                                    None => t.dash_no_due_date.to_string(),
+                                                }
+                                            } else if has_pending_manual {
+                                                t.dash_pending_manual_note.to_string()
+                                            } else {
+                                                match date_opt {
+                                                    Some(d) => fill(t.dash_ended_on, &[("date", &d)]),
+                                                    None => t.dash_no_due_date.to_string(),
+                                                }
+                                            }
                                         }}
                                     </div>
                                 </div>
@@ -395,10 +445,25 @@ pub fn DashboardPage() -> impl IntoView {
                                 </div>
                             </section>
 
-                            {((!is_premium) || !payment_requests.is_empty() || has_customer).then(|| view! {
+                            {((!is_premium) || is_manual_subscriber || !payment_requests.is_empty() || has_customer).then(|| view! {
                                 <section class="dashboard-card" id="dash-billing">
                                     <div class="dash-billing-actions">
-                                    {(!is_premium).then(|| {
+                                    {is_manual_subscriber.then(|| view! {
+                                        <div class="dash-renew-bar">
+                                            <button
+                                                type="button"
+                                                class="btn ghost sm"
+                                                on:click=move |_| show_manual_renew.update(|v| *v = !*v)
+                                            >
+                                                {move || if show_manual_renew.get() {
+                                                    strings(lang.get()).dash_renew_hide_btn
+                                                } else {
+                                                    strings(lang.get()).dash_renew_manual_btn
+                                                }}
+                                            </button>
+                                        </div>
+                                    })}
+                                    {move || ((!is_premium) || (is_manual_subscriber && show_manual_renew.get())).then(|| {
                                         let price = if manual_cfg.price_rm.trim().is_empty() {
                                             "12".to_string()
                                         } else {

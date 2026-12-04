@@ -16,6 +16,10 @@ pub fn router() -> Router<AppState> {
         .route("/admin/users", get(list_users))
         .route("/admin/users/{id}/tier", patch(update_user_tier))
         .route("/admin/users/{id}/role", patch(update_user_role))
+        .route(
+            "/admin/users/{id}/subscription",
+            patch(update_user_subscription),
+        )
         .route("/admin/settings", get(get_settings).put(update_settings))
         .route("/admin/payments", get(list_payments))
         .route("/admin/payments/{id}/approve", post(approve_payment))
@@ -39,6 +43,16 @@ struct UpdateTierBody {
 #[serde(rename_all = "camelCase")]
 struct UpdateRoleBody {
     role: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateSubscriptionBody {
+    subscription_status: String,
+    #[serde(default)]
+    current_period_end: Option<String>,
+    #[serde(default)]
+    extend_days: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +152,105 @@ async fn update_user_role(
     let updated = db::update_user_role_returning(&state.pool, &user_id, role)
         .await?
         .ok_or_else(|| AppError::not_found("Pengguna tidak ditemui. / User not found."))?;
+
+    Ok(Json(json!({
+        "user": AdminUserSummary::from(updated),
+    })))
+}
+
+fn parse_admin_period_end(raw: &str) -> AppResult<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        let dt = date
+            .and_hms_opt(23, 59, 59)
+            .ok_or_else(|| AppError::bad_request("Tarikh tidak sah. / Invalid date."))?;
+        let utc = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc);
+        return Ok(Some(utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(Some(
+            dt.with_timezone(&chrono::Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        ));
+    }
+    Err(AppError::bad_request(
+        "Format tarikh bil tidak sah. Gunakan YYYY-MM-DD atau ISO-8601. / Invalid billing date format. Use YYYY-MM-DD or ISO-8601.",
+    ))
+}
+
+async fn update_user_subscription(
+    State(state): State<AppState>,
+    _admin: AdminAuth,
+    Path(user_id): Path<String>,
+    Json(body): Json<UpdateSubscriptionBody>,
+) -> AppResult<Json<Value>> {
+    let status = match body.subscription_status.trim() {
+        "active" => "active",
+        "trialing" => "trialing",
+        "past_due" => "past_due",
+        "canceled" => "canceled",
+        "inactive" => "inactive",
+        _ => {
+            return Err(AppError::bad_request(
+                "Status langganan tidak sah. Gunakan 'active', 'trialing', 'past_due', 'canceled', atau 'inactive'. / Invalid subscription status.",
+            ));
+        }
+    };
+
+    let existing = db::find_user_by_id(&state.pool, &user_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("Pengguna tidak ditemui. / User not found."))?;
+
+    let period_end: Option<String> = if let Some(days) = body.extend_days {
+        if !(1..=3650).contains(&days) {
+            return Err(AppError::bad_request(
+                "Tempoh lanjutan mestilah antara 1 hingga 3650 hari. / Extension days must be between 1 and 3650.",
+            ));
+        }
+        let now_utc = chrono::Utc::now();
+        let base = existing
+            .current_period_end
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .filter(|dt| *dt > now_utc)
+            .unwrap_or(now_utc);
+        Some(
+            (base + chrono::Duration::days(days))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        )
+    } else if let Some(ref raw_date) = body.current_period_end {
+        parse_admin_period_end(raw_date)?
+    } else if matches!(status, "inactive" | "canceled") {
+        None
+    } else if matches!(status, "active" | "trialing") {
+        let now_utc = chrono::Utc::now();
+        let existing_valid = existing
+            .current_period_end
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .filter(|dt| *dt > now_utc);
+        Some(
+            existing_valid
+                .unwrap_or_else(|| now_utc + chrono::Duration::days(30))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        )
+    } else {
+        existing.current_period_end.clone()
+    };
+
+    let updated = db::update_user_subscription_admin(
+        &state.pool,
+        &user_id,
+        status,
+        period_end.as_deref(),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Pengguna tidak ditemui. / User not found."))?;
 
     Ok(Json(json!({
         "user": AdminUserSummary::from(updated),
@@ -731,6 +844,202 @@ mod tests {
                     .header("x-admin-key", "secret-admin-key")
                     .header("content-type", "application/json")
                     .body(Body::from(json!({ "role": "superadmin" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn admin_can_manage_manual_subscription_status_and_billing_date() {
+        let (state, dir) = test_state("secret-admin-key", vec!["admin@example.com"]).await;
+        let app = test_app(state);
+        let (_, _admin_cookie) =
+            register_and_cookie(&app, "admin@example.com", "password123").await;
+        let (user_id, user_cookie) =
+            register_and_cookie(&app, "manualsub@example.com", "password123").await;
+
+        // 1. Activate manual subscription with +30 days
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/subscription"))
+                    .header("x-admin-key", "secret-admin-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "subscriptionStatus": "active",
+                            "extendDays": 30
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        assert_eq!(body["user"]["subscriptionStatus"], "active");
+        assert_eq!(body["user"]["effectiveTier"], "subscription");
+        let first_end = body["user"]["currentPeriodEnd"].as_str().unwrap().to_string();
+
+        // 2. Extend by another 30 days -> should stack on top of first_end
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/subscription"))
+                    .header("x-admin-key", "secret-admin-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "subscriptionStatus": "active",
+                            "extendDays": 30
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body2: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        let second_end = body2["user"]["currentPeriodEnd"].as_str().unwrap().to_string();
+        assert!(second_end > first_end);
+
+        // 3. Set custom YYYY-MM-DD date and verify dashboard reflects it
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/subscription"))
+                    .header("x-admin-key", "secret-admin-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "subscriptionStatus": "active",
+                            "currentPeriodEnd": "2028-06-15"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let dash_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/dashboard")
+                    .header(COOKIE, &user_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dash_res.status(), StatusCode::OK);
+        let dash: Value =
+            serde_json::from_slice(&to_bytes(dash_res.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(dash["isPremium"], true);
+        assert_eq!(dash["effectiveTier"], "subscription");
+        assert_eq!(dash["user"]["subscriptionStatus"], "active");
+        assert_eq!(dash["user"]["currentPeriodEnd"], "2028-06-15T23:59:59Z");
+
+        // 4. Past date reports as "expired" and drops from activeSubscribers
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/subscription"))
+                    .header("x-admin-key", "secret-admin-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "subscriptionStatus": "active",
+                            "currentPeriodEnd": "2020-01-01"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let expired_body: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        assert_eq!(expired_body["user"]["subscriptionStatus"], "expired");
+        assert_eq!(expired_body["user"]["effectiveTier"], "free");
+
+        let analytics_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/analytics")
+                    .header("x-admin-key", "secret-admin-key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let analytics: Value = serde_json::from_slice(
+            &to_bytes(analytics_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(analytics["activeSubscribers"], 0);
+
+        // 5. Deactivate clears currentPeriodEnd
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/subscription"))
+                    .header("x-admin-key", "secret-admin-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "subscriptionStatus": "inactive"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let inactive_body: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        assert_eq!(inactive_body["user"]["subscriptionStatus"], "inactive");
+        assert!(inactive_body["user"]["currentPeriodEnd"].is_null());
+
+        // 6. Invalid date format returns 400
+        let bad = app
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/admin/users/{user_id}/subscription"))
+                    .header("x-admin-key", "secret-admin-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "subscriptionStatus": "active",
+                            "currentPeriodEnd": "not-a-date"
+                        })
+                        .to_string(),
+                    ))
                     .unwrap(),
             )
             .await
