@@ -287,6 +287,9 @@ define_strings! {
     auth_submitting: "Memproses..." / "Submitting...",
 
     nav_dashboard: "Dashboard" / "Dashboard",
+    nav_docs: "Dokumentasi" / "Documentation",
+    docs_url_ms: "https://github.com/hishamsam/KrafPRD-/blob/main/docs/PANDUAN-PENGGUNAAN.md" / "https://github.com/hishamsam/KrafPRD-/blob/main/docs/PANDUAN-PENGGUNAAN.md",
+    docs_url_en: "https://github.com/hishamsam/KrafPRD-/blob/main/docs/USAGE.md" / "https://github.com/hishamsam/KrafPRD-/blob/main/docs/USAGE.md",
     dash_title: "Pusat Kawalan Spesifikasi" / "Specification Command Center",
     dash_subtitle: "Ruang kerja sumber terbuka setempat — urus pelan produk, versi PRD, peta ciri dan tugas ejen tanpa had." / "Local-first open source workspace — manage product plans, PRD versions, feature maps, and agent tasks with zero limits.",
     dash_sign_in_prompt: "Ruang kerja terbuka sedia digunakan terus tanpa akaun." / "Open-source workspace ready immediately without accounts.",

@@ -109,6 +109,21 @@ pub fn TopBar(
                         <Icon name="chevron-down" size=14/>
                     </button>
 
+                    <a
+                        class="btn ghost sm dashboard-link docs-link"
+                        href=move || if lang.get() == Lang::Ms {
+                            strings(lang.get()).docs_url_ms
+                        } else {
+                            strings(lang.get()).docs_url_en
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title=move || strings(lang.get()).nav_docs
+                    >
+                        <Icon name="doc" size=15/>
+                        <span>{move || strings(lang.get()).nav_docs}</span>
+                    </a>
+
                     <a class="btn ghost sm dashboard-link" href="/dashboard">
                         <Icon name="board" size=15/>
                         <span>{move || strings(lang.get()).nav_dashboard}</span>
