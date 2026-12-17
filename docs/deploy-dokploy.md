@@ -353,11 +353,6 @@ Repo KrafPRD kini **public** (MIT). Kod boleh dibaca sesiapa, jadi pastikan perk
 # Wajib untuk host awam: halang server membuat request ke URL model lokal/privat (SSRF)
 ALLOW_LOCAL_LLM=0
 
-# Pilih satu mod:
-# - Hosted SaaS dengan billing/quota: set false
-# - Hosted percuma / self-host: biar true (default)
-KRAFPRD_SELF_HOSTED=false
-
 # Pastikan tiada slash di hujung
 APP_ORIGIN=https://krafprd.domainanda.com
 

@@ -46,10 +46,10 @@ Navigasi atas menunjukkan enam langkah:
 - **Admin** (terikat peranan) memaparkan penggunaan agregat dan pengurusan pengguna (seperti langganan dan tarikh bil untuk deployment hosted).
 - Guna bar atas untuk menukar **bahasa (MS / EN)** dan **tema cerah / gelap**.
 
-## 6. Hosted vs. Self-Hosted
+## 6. Mod Sumber Terbuka / Self-Hosted
 
-- **Mod self-hosted / sumber terbuka (lalai):** penjanaan PRD tanpa had, eksport PDF dan Handoff Pelaksanaan Ejen Penuh tersedia tanpa langganan.
-- **Mod SaaS hosted:** pengendali perlu tetapkan `KRAFPRD_SELF_HOSTED=false` dan konfigurasi Stripe/bil. Untuk host awam, tetapkan juga `ALLOW_LOCAL_LLM=0` untuk menghalang permintaan ke URL model privat/tempatan.
+- KrafPRD ialah projek sumber terbuka (MIT): penjanaan PRD tanpa had, eksport PDF dan Handoff Pelaksanaan Ejen Penuh tersedia tanpa langganan.
+- Untuk host awam, tetapkan `ALLOW_LOCAL_LLM=0` untuk menghalang permintaan ke URL model privat/tempatan.
 
 Lihat `README.md` dan `docs/deploy-dokploy.md` untuk konfigurasi deployment.
 

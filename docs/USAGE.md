@@ -46,10 +46,10 @@ The top navigation tracks six steps:
 - **Admin** (role-gated) shows aggregate usage and user management (such as subscriptions and billing dates for hosted deployments).
 - Use the top bar to switch **language (MS / EN)** and **light / dark theme**.
 
-## 6. Hosted vs. Self-Hosted
+## 6. Open-Source / Self-Hosted Mode
 
-- **Self-hosted / open-source mode (default):** unlimited PRD generation, PDF export, and Full Agent Execution Handoff are available without subscriptions.
-- **Hosted SaaS mode:** the operator must set `KRAFPRD_SELF_HOSTED=false` and configure Stripe/billing variables. For public hosts, also set `ALLOW_LOCAL_LLM=0` to block requests to private/local model URLs.
+- KrafPRD is open source (MIT): unlimited PRD generation, PDF export, and Full Agent Execution Handoff are available without subscriptions.
+- For public hosts, set `ALLOW_LOCAL_LLM=0` to block requests to private/local model URLs.
 
 See the project `README.md` and `docs/deploy-dokploy.md` for deployment configuration.
 
