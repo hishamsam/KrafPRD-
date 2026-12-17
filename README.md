@@ -117,6 +117,11 @@ KRAFPRD_MOCK_UPSTREAM=http://127.0.0.1:8899 npm start &
 bash scripts/smoke.sh
 ```
 
+## Usage Guides
+
+- [User Guide (English)](./docs/USAGE.md)
+- [Panduan Pengguna (Bahasa Melayu)](./docs/PANDUAN-PENGGUNAAN.md)
+
 ## Design System
 
 See [DESIGN.md](./docs/DESIGN.md). Redesigned with Hallmark (`Terrazzo` theme, `modern-minimal`, `app` scope): Off-white warm stone paper (`light`) and Black stone (`dark`) OKLCH palettes, `Syne` + `Onest` + `JetBrains Mono`, `0px` architectural corners, `2px` ink rules, and a single rust signal.
