@@ -12,7 +12,7 @@ use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes};
 use leptos_router::path;
 
-use crate::components::{AppFooter, AuthModal, ByomDrawer, HistoryDrawer, ToastHost};
+use crate::components::{AppFooter, ByomDrawer, HistoryDrawer, ToastHost};
 use crate::pages::admin::AdminPage;
 use crate::pages::dashboard::DashboardPage;
 use crate::pages::home::HomePage;
@@ -25,7 +25,6 @@ use crate::store::provide_store;
 fn App() -> impl IntoView {
     let store = provide_store();
     store.load_providers();
-    store.load_session();
 
     // Support `#/dashboard` and `#/admin` hash URLs by normalizing paths.
     if let Some(window) = web_sys::window() {
@@ -54,7 +53,6 @@ fn App() -> impl IntoView {
             </Routes>
             <AppFooter/>
             <ByomDrawer/>
-            <AuthModal/>
             <HistoryDrawer/>
             <ToastHost/>
         </Router>

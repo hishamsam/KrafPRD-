@@ -1,0 +1,33 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "terrazzo",
+  "axes": "light/geometric-sans/warm",
+  "hero": "none",
+  "nav": "topbar",
+  "footer": "app-footer",
+  "imagery": "none",
+  "photos": [],
+  "entry": "crates/app/assets/style.css",
+  "fingerprint": "terrazzo-offwhite-black-app-workbench",
+  "sections": [
+   "topbar",
+   "hero-idea",
+   "starters",
+   "recent",
+   "wizard-steps",
+   "prd-studio",
+   "tasks-board",
+   "dashboard-admin"
+  ],
+  "signature": "idea-to-PRD architectural specification workbench",
+  "waived": [
+   "answered F4"
+  ],
+  "prompt": "Open-source BYOM product specification and PRD studio in Bahasa Melayu and English",
+  "date": "2026-12-15"
+ }
+]

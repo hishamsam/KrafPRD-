@@ -1,6 +1,6 @@
 # Contributing to KrafPRD
 
-Thanks for helping improve KrafPRD. The current implementation is full-stack Rust; the original Node/React code lives in `legacy/` for reference only and is not built or maintained.
+Thanks for helping improve KrafPRD! KrafPRD is a full-stack Rust open-source application (Axum + SQLx server and Leptos WASM client). Please review our [Code of Conduct](./CODE_OF_CONDUCT.md) and [Security Policy](./SECURITY.md) when participating.
 
 ## Setup
 
@@ -22,7 +22,7 @@ npm run test:e2e             # build + full browser E2E
 ## Code layout
 
 - `crates/server/src/llm.rs` — BYOM resolution, three upstream protocols, streaming, JSON repair and auto-continue.
-- `crates/server/src/prompts.rs` — bilingual prompt templates.
+- `crates/server/src/prompts/` — bilingual prompt templates (`ms` and `en`).
 - `crates/server/src/db.rs` — all SQLite access (parameterised queries only).
 - `crates/server/src/routes/` — HTTP handlers; static paths are registered before `/plan/{id}` so they are not shadowed.
 - `crates/app/src/pages/` — Leptos pages; async work uses `leptos::task::spawn_local`.

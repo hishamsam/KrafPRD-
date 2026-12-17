@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(patch_body["user"]["tierOverride"], "free_premium");
         assert_eq!(patch_body["user"]["effectiveTier"], "free_premium");
 
-        // Verify alice's dashboard immediately reflects free_premium
+        // Verify alice's dashboard reflects open-source unlimited access
         let res = app
             .clone()
             .oneshot(
@@ -617,7 +617,7 @@ mod tests {
         let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
         let dash: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(dash["isPremium"], true);
-        assert_eq!(dash["effectiveTier"], "free_premium");
+        assert_eq!(dash["effectiveTier"], "open_source");
 
         // Revert alice to free
         let res = app
@@ -654,7 +654,7 @@ mod tests {
         let settings: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(settings["freePrdLimit"], 5);
 
-        // Verify alice's dashboard reflects free tier and new limit of 5
+        // Verify alice's dashboard remains open_source with unlimited access
         let res = app
             .clone()
             .oneshot(
@@ -668,10 +668,9 @@ mod tests {
             .unwrap();
         let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
         let dash: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(dash["isPremium"], false);
-        assert_eq!(dash["effectiveTier"], "free");
+        assert_eq!(dash["isPremium"], true);
+        assert_eq!(dash["effectiveTier"], "open_source");
         assert_eq!(dash["freePrdLimit"], 5);
-        assert_eq!(dash["remainingFreePrds"], 5);
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -749,7 +748,7 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // User dashboard now shows active subscription & approved payment
+        // User dashboard stays in open_source mode without paywall gating
         let res = app
             .clone()
             .oneshot(
@@ -765,9 +764,7 @@ mod tests {
         let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
         let dash: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(dash["isPremium"], true);
-        assert_eq!(dash["effectiveTier"], "subscription");
-        assert_eq!(dash["manualPaymentConfig"]["priceRm"], "15");
-        assert_eq!(dash["paymentRequests"][0]["status"], "approved");
+        assert_eq!(dash["effectiveTier"], "open_source");
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -953,7 +950,7 @@ mod tests {
             serde_json::from_slice(&to_bytes(dash_res.into_body(), 1024 * 1024).await.unwrap())
                 .unwrap();
         assert_eq!(dash["isPremium"], true);
-        assert_eq!(dash["effectiveTier"], "subscription");
+        assert_eq!(dash["effectiveTier"], "open_source");
         assert_eq!(dash["user"]["subscriptionStatus"], "active");
         assert_eq!(dash["user"]["currentPeriodEnd"], "2028-06-15T23:59:59Z");
 

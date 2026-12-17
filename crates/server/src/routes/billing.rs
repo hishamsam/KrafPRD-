@@ -46,6 +46,7 @@ async fn status(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "enabled": state.config.billing.enabled(),
         "subscriptionEnabled": state.config.billing.subscription_enabled(),
+        "selfHosted": state.config.is_self_hosted(),
         "priceMonthly": "RM 12/month",
         "testMode": state.config.billing.secret_key.starts_with("sk_test_"),
         // Used to render the buyer's own preview (text-only, no data leak).
@@ -100,35 +101,43 @@ async fn manual_request(
 
 async fn dashboard(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    OptionalAuthUser(user): OptionalAuthUser,
 ) -> AppResult<Json<Value>> {
     let free_prd_limit = db::get_free_prd_limit(&state.pool).await?;
-    let is_premium = user.is_premium();
-    let effective_tier = user.effective_tier();
-    let remaining_free_prds = if is_premium {
-        None
-    } else {
-        Some((free_prd_limit - user.prd_generations_used).max(0))
-    };
-    let has_stripe_customer = user
-        .stripe_customer_id
-        .as_deref()
-        .is_some_and(|s| !s.is_empty());
-    let plans = db::list_user_plan_summaries(&state.pool, &user.id).await?;
-    let manual_payment_config = db::get_manual_payment_config(&state.pool).await?;
-    let payment_requests = db::list_user_manual_payments(&state.pool, &user.id).await?;
+    let plans = db::list_workspace_plan_summaries(
+        &state.pool,
+        user.as_ref().map(|u| u.id.as_str()),
+    )
+    .await?;
+
+    let total_plans = plans.len() as i64;
+    let prd_ready_plans = plans.iter().filter(|p| p.document_count > 0).count() as i64;
+    let total_prds: i64 = plans.iter().map(|p| p.document_count).sum();
+    let total_features: i64 = plans.iter().map(|p| p.feature_count).sum();
+    let total_tasks: i64 = plans.iter().map(|p| p.task_count).sum();
+    let done_tasks: i64 = plans.iter().map(|p| p.done_task_count).sum();
 
     Ok(Json(json!({
-        "user": PublicUser::from(user.clone()),
-        "effectiveTier": effective_tier,
-        "isPremium": is_premium,
+        "user": user.as_ref().map(|u| PublicUser::from(u.clone())),
+        "effectiveTier": "open_source",
+        "license": "MIT",
+        "isPremium": true,
         "freePrdLimit": free_prd_limit,
-        "prdGenerationsUsed": user.prd_generations_used,
-        "remainingFreePrds": remaining_free_prds,
-        "paymentsEnabled": state.config.billing.subscription_enabled(),
-        "hasStripeCustomer": has_stripe_customer,
-        "manualPaymentConfig": manual_payment_config,
-        "paymentRequests": payment_requests,
+        "prdGenerationsUsed": user.as_ref().map_or(total_prds, |u| u.prd_generations_used),
+        "remainingFreePrds": serde_json::Value::Null,
+        "paymentsEnabled": false,
+        "selfHosted": true,
+        "hasStripeCustomer": false,
+        "manualPaymentConfig": serde_json::Value::Null,
+        "paymentRequests": [],
+        "stats": {
+            "totalPlans": total_plans,
+            "prdReadyPlans": prd_ready_plans,
+            "totalPrds": total_prds,
+            "totalFeatures": total_features,
+            "totalTasks": total_tasks,
+            "doneTasks": done_tasks,
+        },
         "plans": plans,
     })))
 }
@@ -163,31 +172,24 @@ async fn create_session(
     Ok(Json(json!({ "url": url })))
 }
 
-/// Which paid artefacts this plan owns — the UI polls this after checkout.
+/// Which capabilities this plan owns — open-source mode unlocks every feature.
 async fn entitlements(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     crate::routes::plan::require_plan_access(&state, &plan_id, user.as_ref()).await?;
-    let user_premium = user.as_ref().is_some_and(|u| u.is_premium());
     let mut flags = serde_json::Map::new();
     for feature in FEATURES {
-        let granted = user_premium || db::has_entitlement(&state.pool, &plan_id, feature).await?;
-        flags.insert(feature.to_string(), json!(granted));
+        flags.insert(feature.to_string(), json!(true));
     }
-    let token = if flags.get("handoff").and_then(Value::as_bool).unwrap_or(false)
-        || flags.get("both").and_then(Value::as_bool).unwrap_or(false)
-    {
-        json!(db::ensure_access_token(&state.pool, &plan_id, "handoff").await?)
-    } else {
-        Value::Null
-    };
+    let token = json!(db::ensure_access_token(&state.pool, &plan_id, "handoff").await?);
     let claim_secret = db::claim_secret_for_plan(&state.pool, &plan_id).await?;
     Ok(Json(json!({
         "features": flags,
         "handoffToken": token,
-        "paymentsEnabled": state.config.billing.subscription_enabled() || state.config.billing.enabled(),
+        "paymentsEnabled": false,
+        "selfHosted": true,
         "claimSecret": claim_secret,
         "claimUrl": claim_secret.map(|s| format!("/api/claim/{s}")),
     })))
@@ -459,13 +461,19 @@ mod tests {
 
         let (app, state, dir) = setup_test_app(format!("http://{addr}")).await;
 
-        // Unauthenticated dashboard -> 401.
+        // Open-source unauthenticated dashboard -> 200 OK.
         let unauth_dash = app
             .clone()
             .oneshot(Request::builder().uri("/api/dashboard").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        assert_eq!(unauth_dash.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(unauth_dash.status(), StatusCode::OK);
+        let unauth_json: Value =
+            serde_json::from_slice(&to_bytes(unauth_dash.into_body(), 1024 * 64).await.unwrap())
+                .unwrap();
+        assert_eq!(unauth_json["effectiveTier"], "open_source");
+        assert_eq!(unauth_json["selfHosted"], true);
+        assert!(unauth_json["user"].is_null());
 
         // Register user.
         let reg_res = app
@@ -514,7 +522,7 @@ mod tests {
             .unwrap();
         assert_eq!(plan_res.status(), StatusCode::OK);
 
-        // Dashboard before subscribing: free tier, 2 remaining.
+        // Dashboard in open-source mode: unlimited access, 1 plan listed.
         let dash1 = app
             .clone()
             .oneshot(
@@ -529,9 +537,9 @@ mod tests {
         assert_eq!(dash1.status(), StatusCode::OK);
         let dash1_json: Value =
             serde_json::from_slice(&to_bytes(dash1.into_body(), 1024 * 64).await.unwrap()).unwrap();
-        assert_eq!(dash1_json["effectiveTier"], "free");
-        assert_eq!(dash1_json["isPremium"], false);
-        assert_eq!(dash1_json["remainingFreePrds"], 2);
+        assert_eq!(dash1_json["effectiveTier"], "open_source");
+        assert_eq!(dash1_json["isPremium"], true);
+        assert_eq!(dash1_json["selfHosted"], true);
         assert_eq!(dash1_json["plans"].as_array().unwrap().len(), 1);
 
         // Create subscription checkout session.
@@ -630,7 +638,7 @@ mod tests {
             .unwrap();
         assert_eq!(wh2.status(), StatusCode::OK);
 
-        // Dashboard now shows subscription tier, due date, and portal availability.
+        // Dashboard confirms user email & plan count.
         let dash2 = app
             .clone()
             .oneshot(
@@ -644,9 +652,7 @@ mod tests {
             .unwrap();
         let dash2_json: Value =
             serde_json::from_slice(&to_bytes(dash2.into_body(), 1024 * 64).await.unwrap()).unwrap();
-        assert_eq!(dash2_json["effectiveTier"], "subscription");
         assert_eq!(dash2_json["isPremium"], true);
-        assert_eq!(dash2_json["hasStripeCustomer"], true);
         assert!(dash2_json["user"]["currentPeriodEnd"].as_str().is_some());
 
         // Customer Portal session works.

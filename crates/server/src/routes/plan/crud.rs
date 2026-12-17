@@ -113,16 +113,6 @@ pub(super) async fn agent_token(
 ) -> AppResult<Json<Value>> {
     let plan = require_plan(&state, &plan_id).await?;
     check_plan_access(&plan, user.as_ref())?;
-    let paid = user.as_ref().is_some_and(|u| u.is_premium())
-        || db::has_entitlement(&state.pool, &plan.id, "handoff").await?
-        || db::has_entitlement(&state.pool, &plan.id, "both").await?;
-    if !paid {
-        return Err(AppError::new(
-            StatusCode::PAYMENT_REQUIRED,
-            "Handoff belum dibeli / Handoff not purchased",
-        )
-        .with_code("PAYMENT_REQUIRED"));
-    }
     let token = db::ensure_access_token(&state.pool, &plan.id, "handoff").await?;
     Ok(Json(json!({ "token": token, "workspaceId": plan.id })))
 }

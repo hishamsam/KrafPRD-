@@ -105,9 +105,6 @@ pub fn PrdStep() -> impl IntoView {
     // highest `## <n>.` seen gives a cheap, honest estimate with no server
     // changes.
     let progress = RwSignal::new(0u32);
-    let quota_locked = RwSignal::new(false);
-    let pdf_upgrade_open = RwSignal::new(false);
-    let upgrade_busy = RwSignal::new(false);
     let generating_tasks = RwSignal::new(false);
     let job = RwSignal::new(Option::<GenerateJob>::None);
     // Feature stages of task generation, surfaced as a percentage. The server
@@ -262,19 +259,13 @@ pub fn PrdStep() -> impl IntoView {
                 .await;
                 match result {
                     Ok(full) => {
-                        quota_locked.set(false);
                         content.set(full);
                     }
                     Err(message) => {
                         if !buffer.trim().is_empty() {
                             content.set(buffer.clone());
                         }
-                        if crate::api::is_quota_exceeded_error(&message) {
-                            quota_locked.set(true);
-                            error.set(Some(
-                                crate::api::strip_quota_prefix(&message).to_string(),
-                            ));
-                        } else if buffer.trim().len() >= 120 && looks_truncated_prd(&buffer) {
+                        if buffer.trim().len() >= 120 && looks_truncated_prd(&buffer) {
                             // Auto-recover once when a long stream drops mid-PRD.
                             let existing_partial = buffer.clone();
                             match crate::api::continue_prd(&plan_id, &existing_partial, &byom, |delta| {
@@ -1137,17 +1128,12 @@ pub fn PrdStep() -> impl IntoView {
                             <Icon name="download"/>{move || strings(lang.get()).prd_download}
                         </button>
                         <button
+                            type="button"
                             class="btn ghost sm"
                             data-testid="export-pdf-btn"
                             on:click=move |_| {
-                                let is_premium = store.user.get_untracked().is_some_and(|u| u.is_premium());
-                                if is_premium {
-                                    pdf_upgrade_open.set(false);
-                                    if let Some(window) = web_sys::window() {
-                                        let _ = window.print();
-                                    }
-                                } else {
-                                    pdf_upgrade_open.set(true);
+                                if let Some(window) = web_sys::window() {
+                                    let _ = window.print();
                                 }
                             }
                         >
@@ -1193,69 +1179,6 @@ pub fn PrdStep() -> impl IntoView {
                         </button>
                     </div>
                 </div>
-
-                {move || {
-                    let show_quota = quota_locked.get();
-                    let show_pdf_upgrade = pdf_upgrade_open.get() && !store.user.get().is_some_and(|u| u.is_premium());
-                    (show_quota || show_pdf_upgrade).then(|| {
-                        let is_pdf = !show_quota && show_pdf_upgrade;
-                        let title = move || if is_pdf {
-                            strings(lang.get()).prd_pdf_upgrade_title
-                        } else {
-                            strings(lang.get()).prd_quota_lock_title
-                        };
-                        let body = move || if is_pdf {
-                            strings(lang.get()).prd_pdf_upgrade_body
-                        } else {
-                            strings(lang.get()).prd_quota_lock_body
-                        };
-                        view! {
-                            <div
-                                class=if is_pdf { "quota-lock-card pdf-upgrade-card" } else { "quota-lock-card" }
-                                role="region"
-                                aria-label=title
-                            >
-                                <div class="quota-lock-copy">
-                                    <strong>{title}</strong>
-                                    <p class="muted small">{body}</p>
-                                </div>
-                                <div class="quota-lock-actions">
-                                    <button
-                                        type="button"
-                                        class="btn primary sm"
-                                        disabled=move || upgrade_busy.get()
-                                        on:click=move |_| {
-                                            if store.user.get_untracked().is_none() {
-                                                store.auth_open.set(true);
-                                                return;
-                                            }
-                                            crate::components::start_subscription_checkout(store, upgrade_busy);
-                                        }
-                                    >
-                                        {move || if upgrade_busy.get() {
-                                            strings(lang.get()).common_loading
-                                        } else {
-                                            strings(lang.get()).dash_upgrade_cta
-                                        }}
-                                    </button>
-                                    <a class="btn ghost sm" href="/dashboard">
-                                        {move || strings(lang.get()).nav_dashboard}
-                                    </a>
-                                    {is_pdf.then(|| view! {
-                                        <button
-                                            type="button"
-                                            class="icon-btn sm"
-                                            aria-label=move || strings(lang.get()).common_close
-                                            on:click=move |_| pdf_upgrade_open.set(false)
-                                        >
-                                            <Icon name="x" size=14/>
-                                        </button>
-                                    })}
-                                </div>
-                            </div>
-                        }
-                    })
-                }}
 
                 {move || error.get().map(|message| view! { <ErrorAlert message=message/> })}
 

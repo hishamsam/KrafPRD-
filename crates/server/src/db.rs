@@ -805,6 +805,7 @@ pub async fn rotate_claim_secret(pool: &SqlitePool, stripe_id: &str) -> AppResul
     Ok((result.rows_affected() > 0).then_some(secret))
 }
 
+#[cfg(test)]
 pub async fn has_entitlement(pool: &SqlitePool, plan_id: &str, feature: &str) -> AppResult<bool> {
     let row = sqlx::query("SELECT 1 FROM entitlements WHERE plan_id = ? AND feature = ? LIMIT 1")
         .bind(plan_id)
@@ -1590,39 +1591,6 @@ pub async fn create_manual_payment(
     })
 }
 
-pub async fn list_user_manual_payments(
-    pool: &SqlitePool,
-    user_id: &str,
-) -> AppResult<Vec<crate::model::ManualPaymentRequest>> {
-    let rows = sqlx::query(
-        "SELECT mp.id, mp.user_id, COALESCE(u.email, '') AS user_email, mp.amount_rm, mp.reference,
-                mp.status, mp.admin_note, mp.created_at, mp.reviewed_at
-         FROM manual_payments mp
-         LEFT JOIN users u ON u.id = mp.user_id
-         WHERE mp.user_id = ?
-         ORDER BY mp.created_at DESC
-         LIMIT 20",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|r| crate::model::ManualPaymentRequest {
-            id: r.get("id"),
-            user_id: r.get("user_id"),
-            user_email: r.get("user_email"),
-            amount_rm: r.get("amount_rm"),
-            reference: r.get("reference"),
-            status: r.get("status"),
-            admin_note: r.get("admin_note"),
-            created_at: r.get("created_at"),
-            reviewed_at: r.get("reviewed_at"),
-        })
-        .collect())
-}
-
 pub async fn list_admin_manual_payments(
     pool: &SqlitePool,
 ) -> AppResult<Vec<crate::model::ManualPaymentRequest>> {
@@ -1734,18 +1702,37 @@ pub async fn review_manual_payment(
     }))
 }
 
-pub async fn list_user_plan_summaries(
+fn extract_stack_tags(tech_json: &str) -> Vec<String> {
+    let Ok(ts) = serde_json::from_str::<TechStack>(tech_json) else {
+        return Vec::new();
+    };
+    [ts.frontend, ts.backend, ts.database, ts.auth, ts.deployment]
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("ai-pilih")
+                && !s.eq_ignore_ascii_case("null")
+                && !s.eq_ignore_ascii_case("undefined")
+                && !s.eq_ignore_ascii_case("n/a")
+        })
+        .collect()
+}
+
+pub async fn list_workspace_plan_summaries(
     pool: &SqlitePool,
-    user_id: &str,
+    user_id: Option<&str>,
 ) -> AppResult<Vec<crate::model::UserPlanSummary>> {
     let rows = sqlx::query(
-        "SELECT p.id, p.title, p.idea, p.language, p.status, p.created_at, p.updated_at,
-                COUNT(d.id) AS document_count,
-                MAX(d.version) AS latest_version
+        "SELECT p.id, p.title, p.idea, p.language, p.status, p.step,
+                p.tech_stack, p.model_provider, p.model_name, p.created_at, p.updated_at,
+                (SELECT COUNT(*) FROM documents d WHERE d.plan_id = p.id) AS document_count,
+                (SELECT MAX(d.version) FROM documents d WHERE d.plan_id = p.id) AS latest_version,
+                (SELECT COUNT(*) FROM features f WHERE f.plan_id = p.id AND f.parent_id IS NULL) AS feature_count,
+                (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id) AS task_count,
+                (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id AND t.status = 'done') AS done_task_count
          FROM plans p
-         LEFT JOIN documents d ON d.plan_id = p.id
-         WHERE p.user_id = ?
-         GROUP BY p.id
+         WHERE (?1 IS NOT NULL AND p.user_id = ?1) OR p.user_id IS NULL
          ORDER BY p.updated_at DESC",
     )
     .bind(user_id)
@@ -1754,16 +1741,26 @@ pub async fn list_user_plan_summaries(
 
     Ok(rows
         .into_iter()
-        .map(|r| crate::model::UserPlanSummary {
-            id: r.try_get("id").unwrap_or_default(),
-            title: r.try_get("title").ok(),
-            idea: r.try_get("idea").unwrap_or_default(),
-            language: r.try_get("language").unwrap_or_else(|_| "ms".into()),
-            status: r.try_get("status").unwrap_or_else(|_| "draft".into()),
-            document_count: r.try_get("document_count").unwrap_or(0),
-            latest_version: r.try_get("latest_version").ok(),
-            created_at: r.try_get("created_at").unwrap_or_default(),
-            updated_at: r.try_get("updated_at").unwrap_or_default(),
+        .map(|r| {
+            let tech_json: String = r.try_get("tech_stack").unwrap_or_default();
+            crate::model::UserPlanSummary {
+                id: r.try_get("id").unwrap_or_default(),
+                title: r.try_get("title").ok(),
+                idea: r.try_get("idea").unwrap_or_default(),
+                language: r.try_get("language").unwrap_or_else(|_| "ms".into()),
+                status: r.try_get("status").unwrap_or_else(|_| "draft".into()),
+                step: r.try_get("step").unwrap_or(1),
+                model_provider: r.try_get("model_provider").ok(),
+                model_name: r.try_get("model_name").ok(),
+                stack_tags: extract_stack_tags(&tech_json),
+                document_count: r.try_get("document_count").unwrap_or(0),
+                latest_version: r.try_get("latest_version").ok(),
+                feature_count: r.try_get("feature_count").unwrap_or(0),
+                task_count: r.try_get("task_count").unwrap_or(0),
+                done_task_count: r.try_get("done_task_count").unwrap_or(0),
+                created_at: r.try_get("created_at").unwrap_or_default(),
+                updated_at: r.try_get("updated_at").unwrap_or_default(),
+            }
         })
         .collect())
 }

@@ -455,15 +455,18 @@ async fn me(
     OptionalAuthUser(user): OptionalAuthUser,
 ) -> Json<serde_json::Value> {
     let google_oauth_enabled = state.config.google.enabled();
+    let self_hosted = state.config.is_self_hosted();
     match user {
         Some(u) => Json(json!({
             "authenticated": true,
             "google_oauth_enabled": google_oauth_enabled,
+            "self_hosted": self_hosted,
             "user": PublicUser::from(u),
         })),
         None => Json(json!({
             "authenticated": false,
             "google_oauth_enabled": google_oauth_enabled,
+            "self_hosted": self_hosted,
             "user": serde_json::Value::Null,
         })),
     }

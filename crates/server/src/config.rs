@@ -37,6 +37,17 @@ impl Billing {
         self.enabled() && !self.price_subscription.is_empty()
     }
 
+    #[allow(dead_code)]
+    /// True when any Stripe configuration env var is present.
+    pub fn any_configured(&self) -> bool {
+        !self.secret_key.is_empty()
+            || !self.webhook_secret.is_empty()
+            || !self.price_subscription.is_empty()
+            || !self.price_handoff.is_empty()
+            || !self.price_prd_bundle.is_empty()
+            || !self.price_both.is_empty()
+    }
+
     pub fn price_for(&self, feature: &str) -> Option<&str> {
         let price = match feature {
             "handoff" => &self.price_handoff,
@@ -82,9 +93,18 @@ pub struct Config {
     pub admin_key: String,
     /// Comma-separated emails automatically elevated to `admin` role.
     pub admin_emails: Vec<String>,
+    /// Optional override for open-source self-hosted mode (`KRAFPRD_SELF_HOSTED`).
+    /// When `None`, `is_self_hosted()` returns `true` iff no Stripe billing vars are set.
+    pub self_hosted_override: Option<bool>,
 }
 
 impl Config {
+    /// Open-source mode: always enabled by default so PRDs, PDF export,
+    /// and full agent handoff are unlocked without subscriptions or paywalls.
+    pub fn is_self_hosted(&self) -> bool {
+        self.self_hosted_override.unwrap_or(true)
+    }
+
     pub fn is_admin_email(&self, email: &str) -> bool {
         let normalized = crate::auth::normalize_email(email);
         !normalized.is_empty() && self.admin_emails.iter().any(|e| e == &normalized)
@@ -159,12 +179,33 @@ impl Config {
             Err(_) => true,
         };
 
+        let billing = Billing {
+            secret_key: env_or("STRIPE_SECRET_KEY", ""),
+            webhook_secret: env_or("STRIPE_WEBHOOK_SECRET", ""),
+            price_subscription: env_or("STRIPE_PRICE_SUBSCRIPTION", ""),
+            price_handoff: env_or("STRIPE_PRICE_HANDOFF", ""),
+            price_prd_bundle: env_or("STRIPE_PRICE_PRD_BUNDLE", ""),
+            price_both: env_or("STRIPE_PRICE_BOTH", ""),
+            origin,
+            api_base: trim_trailing_slashes(&env_or(
+                "STRIPE_API_BASE",
+                "https://api.stripe.com/v1",
+            )),
+        };
+
+        let self_hosted_override = std::env::var("KRAFPRD_SELF_HOSTED")
+            .or_else(|_| std::env::var("SELF_HOSTED"))
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+
         Self {
             port,
             data_dir,
             static_dir,
             admin_key: env_or("ADMIN_KEY", ""),
             admin_emails,
+            self_hosted_override,
             password_auth_enabled,
             resend_api_key: env_or("RESEND_API_KEY", ""),
             resend_from: env_or("RESEND_FROM", "KrafPRD <onboarding@resend.dev>"),
@@ -185,19 +226,7 @@ impl Config {
                     "https://openidconnect.googleapis.com/v1/userinfo",
                 ),
             },
-            billing: Billing {
-                secret_key: env_or("STRIPE_SECRET_KEY", ""),
-                webhook_secret: env_or("STRIPE_WEBHOOK_SECRET", ""),
-                price_subscription: env_or("STRIPE_PRICE_SUBSCRIPTION", ""),
-                price_handoff: env_or("STRIPE_PRICE_HANDOFF", ""),
-                price_prd_bundle: env_or("STRIPE_PRICE_PRD_BUNDLE", ""),
-                price_both: env_or("STRIPE_PRICE_BOTH", ""),
-                origin,
-                api_base: trim_trailing_slashes(&env_or(
-                    "STRIPE_API_BASE",
-                    "https://api.stripe.com/v1",
-                )),
-            },
+            billing,
             llm: LlmDefaults {
                 provider,
                 protocol: Protocol::parse(&env_or("LLM_PROTOCOL", preset.protocol.as_str())),

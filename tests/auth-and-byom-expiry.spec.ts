@@ -1,63 +1,31 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("User Auth & 24h BYOM Key Expiry", () => {
-  test("register, persist session across reload, sign out, sign in, and scope plan ownership", async ({
+test.describe("Open-Source No-Auth Workspace & 24h BYOM Key Expiry", () => {
+  test("workspace and dashboard are directly accessible without login or user accounts", async ({
     page,
   }) => {
-    const email = `user-${Date.now()}@example.com`;
-    const password = "password123";
-
     await page.goto("/");
 
-    // Open Sign In / Register modal from topbar.
-    await page.locator(".auth-pill").click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toBeVisible();
+    // No Sign In pill or auth gate should exist in open-source mode.
+    await expect(page.locator(".auth-pill")).toHaveCount(0);
+    await expect(page.locator(".dashboard-link")).toBeVisible();
 
-    // Switch to Register tab and create an account.
-    await dialog.getByRole("button", { name: /Daftar|Register/ }).click();
-    await dialog.locator('input[type="email"]').fill(email);
-    await dialog.locator('input[type="password"]').fill(password);
-    await dialog.locator('button[type="submit"]').click();
-
-    await expect(dialog).toBeHidden({ timeout: 15_000 });
-    await expect(page.locator(".auth-pill")).toHaveText(email);
-
-    // Reload: HttpOnly cookie keeps the session active.
-    await page.reload();
-    await expect(page.locator(".auth-pill")).toHaveText(email, { timeout: 15_000 });
-
-    // Create a plan while signed in: it should be owned by this user.
+    // Creating a plan requires zero login and remains directly readable.
     const createResp = await page.request.post("/api/plan/create", {
-      data: { idea: "Sistem pengurusan tempahan kafe", language: "ms" },
+      data: { idea: "Sistem pengurusan tempahan kafe tanpa akaun", language: "ms" },
     });
     expect(createResp.ok()).toBeTruthy();
     const { planId } = await createResp.json();
 
-    const getOwned = await page.request.get(`/api/plan/${planId}`);
-    expect(getOwned.ok()).toBeTruthy();
-    const ownedJson = await getOwned.json();
-    expect(ownedJson.plan.userId).toBeTruthy();
+    const getPlan = await page.request.get(`/api/plan/${planId}`);
+    expect(getPlan.ok()).toBeTruthy();
 
-    // Sign out.
-    await page.locator(".auth-pill").click();
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: /Log Keluar|Sign Out/ }).click();
-    await expect(dialog).toBeHidden({ timeout: 15_000 });
-    await expect(page.locator(".auth-pill")).toHaveText(/Log Masuk|Sign In/);
-
-    // Unauthenticated request cannot read the owned plan.
-    const getAnon = await page.request.get(`/api/plan/${planId}`);
-    expect(getAnon.status()).toBe(401);
-
-    // Sign back in.
-    await page.locator(".auth-pill").click();
-    await expect(dialog).toBeVisible();
-    await dialog.locator('input[type="email"]').fill(email);
-    await dialog.locator('input[type="password"]').fill(password);
-    await dialog.locator('button[type="submit"]').click();
-    await expect(dialog).toBeHidden({ timeout: 15_000 });
-    await expect(page.locator(".auth-pill")).toHaveText(email);
+    // Clicking Dashboard opens the redesigned specification command center immediately.
+    await page.locator(".dashboard-link").click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.locator(".dashboard-page")).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".dash-kpi-strip")).toBeVisible();
+    await expect(page.locator(".dash-plan-item").first()).toBeVisible();
   });
 
   test("24-hour old BYOM API key is cleared on load with bilingual re-entry prompt", async ({

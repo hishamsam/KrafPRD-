@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use crate::auth::OptionalAuthUser;
 use crate::db;
 use crate::error::AppResult;
-use crate::model::{GeneratedTask, Plan};
+use crate::model::Plan;
 use crate::routes::AppState;
 
 use super::blueprint::build_roadmap_mermaid;
@@ -43,19 +43,7 @@ pub(super) async fn agent_handoff(
     let web_stack = is_web_or_ui_stack(&plan);
     let skills = HandoffSkillOptions::from_query(&query, web_stack);
 
-    // Paid access: active subscription / free_premium, valid token, or recorded entitlement.
-    let paid = user.as_ref().is_some_and(|u| u.is_premium())
-        || token_grants
-        || db::has_entitlement(&state.pool, &plan.id, "handoff").await?
-        || db::has_entitlement(&state.pool, &plan.id, "both").await?;
     let en = plan.language == "en";
-    if !paid {
-        return Ok((
-            [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
-            handoff_preview(&plan, &tasks, en),
-        )
-            .into_response());
-    }
 
     let host = headers
         .get(header::HOST)
@@ -206,78 +194,6 @@ pub(super) async fn agent_handoff(
         .into_response())
 }
 
-/// Free tier of the handoff: enough to judge the plan, not enough to hand to
-/// an agent. Deliberately labelled as limited rather than silently truncated.
-fn handoff_preview(plan: &Plan, tasks: &[GeneratedTask], en: bool) -> String {
-    let title = plan.title.clone().unwrap_or_else(|| "Project".into());
-    let stack: Vec<String> = [
-        ("frontend", &plan.tech_stack.frontend),
-        ("backend", &plan.tech_stack.backend),
-        ("database", &plan.tech_stack.database),
-        ("auth", &plan.tech_stack.auth),
-        ("deployment", &plan.tech_stack.deployment),
-    ]
-    .into_iter()
-    .filter(|(_, v)| !v.is_empty() && *v != "ai-pilih")
-    .map(|(k, v)| format!("- {k}: {v}"))
-    .collect();
-
-    let mut lines = vec![
-        format!("# KrafPRD Handoff (Preview) — {title}"),
-        String::new(),
-        if en {
-            "**This is the free preview.** The agent-ready prompt, Context7 & skill auto-setup (Security Audit, Playwright, Impeccable), PRD reference, and full task details unlock with a KrafPRD Subscription (RM 12/month) or Free Premium."
-        } else {
-            "**Ini pratonton percuma.** Prompt sedia ejen, persediaan automatik Context7 & kemahiran (Audit Keselamatan, Playwright, Impeccable), rujukan PRD, dan butiran penuh tugas dibuka dengan Langganan KrafPRD (RM 12/bulan) atau Premium Percuma."
-        }
-        .to_string(),
-        String::new(),
-        if en { "## Tech Stack" } else { "## Timbunan Teknologi" }.to_string(),
-    ];
-    if stack.is_empty() {
-        lines.push(if en { "- As specified in PRD" } else { "- Seperti dalam PRD" }.into());
-    } else {
-        lines.extend(stack);
-    }
-    lines.push(String::new());
-
-    let blueprint = build_roadmap_mermaid(&title, &plan.roadmap);
-    if !blueprint.is_empty() {
-        lines.push(if en { "## Feature Blueprint (Mermaid)" } else { "## Pelan Ciri (Mermaid)" }.into());
-        lines.push("```mermaid".into());
-        lines.push(blueprint);
-        lines.push("```".into());
-        lines.push(String::new());
-    }
-
-    lines.push(if en { "## Tasks" } else { "## Tugas" }.into());
-    if tasks.is_empty() {
-        lines.push(if en { "_No tasks generated yet._" } else { "_Tiada tugas dijana lagi._" }.into());
-    } else {
-        for (idx, task) in tasks.iter().take(3).enumerate() {
-            lines.push(format!("{}. **{}**", idx + 1, task.title));
-        }
-        if tasks.len() > 3 {
-            lines.push(format!(
-                "*{} {}*",
-                tasks.len() - 3,
-                if en { "more tasks hidden in the full handoff." } else { "tugas lagi disembunyikan dalam handoff penuh." }
-            ));
-        }
-    }
-    lines.push(String::new());
-    lines.push(
-        if en {
-            "## Unlock the Full Handoff\nSubscribe for RM 12/month in your Dashboard to unlock unlimited PRDs, styled PDF export, and Full Agent Execution Handoff. Your BYOM keys stay yours."
-        } else {
-            "## Buka Handoff Penuh\nLanggan RM 12/bulan di Papan Pemuka untuk membuka PRD tanpa had, eksport PDF bergaya, dan Handoff Ejen Penuh. Kunci BYOM anda kekal milik anda."
-        }
-        .to_string(),
-    );
-    lines.push("`/dashboard`".to_string());
-    lines.join("\n")
-}
-
 struct HandoffSkillOptions {
     context7: bool,
     security: bool,
@@ -418,10 +334,12 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
-    async fn setup_test_app() -> (sqlx::SqlitePool, axum::Router) {
+    async fn setup_test_app_with_mode(self_hosted: bool) -> (sqlx::SqlitePool, axum::Router) {
         let dir = std::env::temp_dir().join(format!("krafprd-handoff-{}", db::new_id()));
         let pool = db::init_pool(&dir).await.unwrap();
-        let state = AppState::new(pool.clone(), crate::config::Config::from_env());
+        let mut cfg = crate::config::Config::from_env();
+        cfg.self_hosted_override = Some(self_hosted);
+        let state = AppState::new(pool.clone(), cfg);
         let app = axum::Router::new()
             .nest(
                 "/api",
@@ -429,6 +347,10 @@ mod tests {
             )
             .with_state(state);
         (pool, app)
+    }
+
+    async fn setup_test_app() -> (sqlx::SqlitePool, axum::Router) {
+        setup_test_app_with_mode(true).await
     }
 
     async fn register_and_cookie(app: &axum::Router, email: &str) -> (String, String) {
@@ -465,7 +387,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn free_tier_gets_labelled_preview_and_subscriber_gets_full_handoff_with_skills() {
+    async fn open_source_user_gets_full_handoff_with_skills_without_subscription() {
         let (pool, app) = setup_test_app().await;
         let (user_id, cookie) = register_and_cookie(&app, "handoff-sub@example.com").await;
 
@@ -481,39 +403,6 @@ mod tests {
                 tech_stack: Some(plan.tech_stack.clone()),
                 ..Default::default()
             },
-        )
-        .await
-        .unwrap();
-
-        // Free Tier receives labelled preview without full skill auto-install.
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri(format!("/api/plan/{}/agent-handoff", plan.id))
-                    .header(COOKIE, &cookie)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let preview = String::from_utf8(
-            to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec(),
-        )
-        .unwrap();
-        assert!(preview.contains("Preview"));
-        assert!(preview.contains("RM 12/month"));
-        assert!(!preview.contains("https://github.com/cloudflare/security-audit-skill.git"));
-
-        // Upgrade user to active Subscription.
-        db::update_user_subscription(
-            &pool,
-            &user_id,
-            Some("cus_test"),
-            "active",
-            Some("2027-01-01T00:00:00Z"),
         )
         .await
         .unwrap();
@@ -541,6 +430,7 @@ mod tests {
         assert!(full.contains("resolve-library-id"));
         assert!(full.contains("tdd"));
         assert!(full.contains("verification"));
+        assert!(!full.contains("RM 12/month"));
     }
 
     #[tokio::test]
@@ -740,5 +630,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn self_hosted_mode_unlocks_full_handoff_without_subscription() {
+        let (pool, app) = setup_test_app_with_mode(true).await;
+        let (user_id, cookie) = register_and_cookie(&app, "oss-user@example.com").await;
+        let plan = db::create_plan(&pool, "Open source CLI tool", "en", Some(&user_id), None)
+            .await
+            .unwrap();
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/plan/{}/agent-handoff", plan.id))
+                    .header(COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let full = String::from_utf8(
+            to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(full.contains("Agent Execution Handoff"));
+        assert!(!full.contains("RM 12/month"));
     }
 }

@@ -235,10 +235,21 @@ fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
 }
 
 fn allow_local_llm() -> bool {
-    cfg!(test)
-        || std::env::var("ALLOW_LOCAL_LLM")
-            .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    if cfg!(test) {
+        return true;
+    }
+    if let Ok(val) = std::env::var("ALLOW_LOCAL_LLM") {
+        let lower = val.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "1" | "true" | "yes") {
+            return true;
+        }
+        if matches!(lower.as_str(), "0" | "false" | "no") {
+            return false;
+        }
+    }
+    // Open-source local-first default: allow localhost/private LLM servers (e.g. Ollama)
+    // unless ALLOW_LOCAL_LLM=0 is explicitly set for public multi-tenant deployments.
+    true
 }
 
 pub fn assert_ready(cfg: &LlmConfig) -> AppResult<()> {

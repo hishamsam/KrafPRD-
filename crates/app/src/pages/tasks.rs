@@ -7,7 +7,7 @@ use crate::icons::Icon;
 use krafprd_markdown::render_inline;
 use crate::store::use_store;
 use crate::task_helpers::{
-    build_batch_prompt, build_task_prompt, current_origin, free_copies_note, group_tasks,
+    build_batch_prompt, build_task_prompt, current_origin, group_tasks,
     resolve_task_feature, set_task_status_optimistic, split_task_scope, tasks_to_markdown,
     toggle_task,
 };
@@ -31,7 +31,6 @@ pub fn TasksWorkspace() -> impl IntoView {
     let dragging_id = RwSignal::new(Option::<String>::None);
     let drag_col = RwSignal::new(Option::<&'static str>::None);
     let paid = RwSignal::new(crate::api::Entitlements::default());
-    let purchasing = RwSignal::new(false);
     let progress = RwSignal::new(Option::<GenerateJob>::None);
     let skills = HandoffSkillSelection::new();
     let handoff_panel_open = RwSignal::new(false);
@@ -658,45 +657,29 @@ pub fn TasksWorkspace() -> impl IntoView {
                         </span>
                     </Show>
                     <Show when=move || !tasks.get().is_empty()>
-                        <button class="btn ghost sm" on:click=move |_| {
-                            let is_paid = paid.get_untracked().has_handoff();
-                            let mut prompt = build_batch_prompt(
+                        <button type="button" class="btn ghost sm" on:click=move |_| {
+                            let prompt = build_batch_prompt(
                                 &tasks.get_untracked(),
                                 &payload.get_untracked(),
                                 lang.get_untracked(),
                             );
-                            if !is_paid {
-                                prompt.push('\n');
-                                prompt.push_str(&free_copies_note(lang.get_untracked()));
-                            }
                             copy_to_clipboard(&prompt);
-                            store.notify(if is_paid {
-                                strings(lang.get_untracked()).prd_tasks_copied
-                            } else {
-                                strings(lang.get_untracked()).tasks_copy_all_free
-                            });
+                            store.notify(strings(lang.get_untracked()).prd_tasks_copied);
                         }>
                             <Icon name="copy"/>{move || strings(lang.get()).tasks_copy_all}
                         </button>
-                        <button class="btn ghost sm" on:click=move |_| {
+                        <button type="button" class="btn ghost sm" on:click=move |_| {
                             let handoff = paid.get_untracked();
                             let id = plan_id.get_untracked();
                             let q = skills.query_untracked(handoff.handoff_token.as_deref());
                             let cmd = build_connected_cli(&id, &q);
                             copy_to_clipboard(&cmd);
-                            if handoff.has_handoff() {
-                                store.notify(strings(lang.get_untracked()).common_copied);
-                            } else {
-                                store.notify(strings(lang.get_untracked()).tasks_preview_copied);
-                            }
+                            store.notify(strings(lang.get_untracked()).common_copied);
                         }>
-                            <Icon name="external"/>{move || if paid.get().has_handoff() {
-                                strings(lang.get()).tasks_copy_connected
-                            } else {
-                                strings(lang.get()).tasks_copy_preview
-                            }}
+                            <Icon name="external"/>{move || strings(lang.get()).tasks_copy_connected}
                         </button>
                         <button
+                            type="button"
                             class=move || if handoff_panel_open.get() { "btn ghost sm active" } else { "btn ghost sm" }
                             data-testid="handoff-skills-toggle"
                             on:click=move |_| handoff_panel_open.update(|v| *v = !*v)
@@ -718,78 +701,6 @@ pub fn TasksWorkspace() -> impl IntoView {
                     </button>
                 </div>
             </div>
-
-            {move || (!paid.get().has_handoff() && paid.get().payments_enabled).then(|| view! {
-                <div class="tasks-tab wide-tab" style="padding-bottom:0">
-                    <div class="handoff-upsell">
-                        <div>
-                            <strong>{move || strings(lang.get()).tasks_handoff_upsell_title}</strong>
-                            <p class="muted small">{move || strings(lang.get()).tasks_handoff_upsell_body}</p>
-                            <ul class="handoff-perks small">
-                                <li>{move || strings(lang.get()).tasks_handoff_perk_prompt}</li>
-                                <li>{move || strings(lang.get()).tasks_handoff_perk_context7}</li>
-                                <li>{move || strings(lang.get()).tasks_handoff_perk_details}</li>
-                            </ul>
-                        </div>
-                        <button
-                            class="btn primary sm"
-                            disabled=move || purchasing.get()
-                            on:click=move |_| {
-                                let id = plan_id.get_untracked();
-                                if id.is_empty() {
-                                    return;
-                                }
-                                if store.user.get_untracked().is_none() {
-                                    store.auth_open.set(true);
-                                    return;
-                                }
-                                purchasing.set(true);
-                                let store = store;
-                                leptos::task::spawn_local(async move {
-                                    match crate::api::create_subscription_checkout().await {
-                                        Ok(url) => {
-                                            let _ = web_sys::window()
-                                                .and_then(|w| w.open_with_url_and_target(&url, "_blank").ok());
-                                        }
-                                        Err(message) => store.notify(message),
-                                    }
-                                    purchasing.set(false);
-                                });
-                            }
-                        >
-                            {move || if purchasing.get() {
-                                strings(lang.get()).common_loading
-                            } else {
-                                strings(lang.get()).tasks_buy_handoff
-                            }}
-                        </button>
-                    </div>
-                </div>
-            })}
-
-            {move || paid.get().claim_url.clone().map(|url| view! {
-                <div class="tasks-tab wide-tab" style="padding-bottom:0">
-                    <div class="handoff-recovery">
-                        <div>
-                            <strong>{move || strings(lang.get()).tasks_claim_title}</strong>
-                            <p class="muted small">{move || strings(lang.get()).tasks_claim_body}</p>
-                            <code class="claim-code">{url.clone()}</code>
-                        </div>
-                        <button class="btn ghost sm" on:click=move |_| {
-                            copy_to_clipboard(&url);
-                            store.notify(strings(lang.get_untracked()).common_copied);
-                        }>
-                            <Icon name="copy"/>{move || strings(lang.get()).common_copy}
-                        </button>
-                    </div>
-                </div>
-            })}
-
-            {move || (!paid.get().has_handoff() && !paid.get().payments_enabled).then(|| view! {
-                <div class="tasks-tab wide-tab" style="padding-bottom:0">
-                    <p class="muted small">{move || strings(lang.get()).tasks_handoff_soon}</p>
-                </div>
-            })}
 
             {move || error.get().map(|message| view! {
                 <div class="tasks-tab wide-tab" style="padding-bottom:0">
@@ -1081,14 +992,10 @@ fn trigger_handoff_fetch(
     leptos::task::spawn_local(async move {
         match crate::api::fetch_agent_handoff(&plan_id, &query).await {
             Ok(md) => {
-                if let Some(is_paid) = copy_with_paid {
+                if copy_with_paid.is_some() {
                     copy_to_clipboard(&md);
                     let t = strings(store.lang.get_untracked());
-                    store.notify(if is_paid {
-                        t.common_copied
-                    } else {
-                        t.tasks_preview_copied
-                    });
+                    store.notify(t.common_copied);
                 }
                 handoff_preview_text.set(Some(md));
             }

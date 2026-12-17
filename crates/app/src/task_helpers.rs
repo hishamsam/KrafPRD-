@@ -289,16 +289,6 @@ pub fn build_batch_prompt(tasks: &[GeneratedTask], payload: &PlanPayload, lang: 
     lines.join("\n")
 }
 
-/// Appended to the free copy so the buyer-facing value stays visible without
-/// hiding what the paid handoff adds.
-pub fn free_copies_note(lang: Lang) -> String {
-    if lang == Lang::En {
-        "> Task titles and details from KrafPRD. The agent-ready prompt, Context7 setup\n> and PRD reference are included in the paid handoff.\n".to_string()
-    } else {
-        "> Tajuk dan butiran tugas daripada KrafPRD. Prompt sedia ejen, persediaan Context7\n> dan rujukan PRD disertakan dalam handoff berbayar.\n".to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

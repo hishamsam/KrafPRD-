@@ -109,36 +109,10 @@ pub fn TopBar(
                         <Icon name="chevron-down" size=14/>
                     </button>
 
-                    {move || store.user.get().map(|_| view! {
-                        <a class="btn ghost sm dashboard-link" href="/dashboard">
-                            {move || strings(lang.get()).nav_dashboard}
-                        </a>
-                    })}
-
-                    <button
-                        type="button"
-                        class=move || if store.user.get().is_some() { "auth-pill signed-in" } else { "auth-pill" }
-                        aria-haspopup="dialog"
-                        on:click=move |_| store.auth_open.set(true)
-                    >
-                        {move || store.user.get().map(|u| {
-                            let initial = u.email.chars().next()
-                                .map(|c| c.to_uppercase().to_string())
-                                .unwrap_or_default();
-                            view! {
-                                <span class="auth-pill-badge" aria-hidden="true">{initial}</span>
-                            }
-                        })}
-                        <span class="auth-pill-label">
-                            {move || match store.user.get() {
-                                Some(u) => u.email,
-                                None => strings(lang.get()).auth_sign_in.to_string(),
-                            }}
-                        </span>
-                        <span class="auth-pill-caret" aria-hidden="true">
-                            <Icon name="chevron-down" size=14/>
-                        </span>
-                    </button>
+                    <a class="btn ghost sm dashboard-link" href="/dashboard">
+                        <Icon name="board" size=15/>
+                        <span>{move || strings(lang.get()).nav_dashboard}</span>
+                    </a>
 
                     <span class="topbar-divider" aria-hidden="true"></span>
 
@@ -514,6 +488,7 @@ pub fn ByomDrawer() -> impl IntoView {
 
 /* ------------------------------- auth modal ------------------------------ */
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AuthMode {
     Login,
@@ -522,6 +497,7 @@ enum AuthMode {
     Reset,
 }
 
+#[allow(dead_code)]
 #[component]
 pub fn AuthModal() -> impl IntoView {
     let store = use_store();
@@ -1051,7 +1027,7 @@ pub async fn read_file_as_text(file: web_sys::File) -> Option<String> {
     value.as_string()
 }
 
-/// Compact global footer with a data/maintenance disclaimer and Terms link.
+/// Compact global footer with open-source license and privacy link.
 #[component]
 pub fn AppFooter() -> impl IntoView {
     let store = use_store();
@@ -1060,37 +1036,20 @@ pub fn AppFooter() -> impl IntoView {
         <footer class="app-footer">
             <div class="app-footer-inner">
                 <span class="muted small">{move || strings(lang.get()).terms_footer_note}</span>
-                <a class="app-footer-link" href="/terms">
-                    {move || strings(lang.get()).terms_link}
-                </a>
+                <div class="app-footer-links">
+                    <a
+                        class="app-footer-link"
+                        href="https://github.com/hishamsam/KrafPRD-"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        "GitHub (MIT)"
+                    </a>
+                    <a class="app-footer-link" href="/terms">
+                        {move || strings(lang.get()).terms_link}
+                    </a>
+                </div>
             </div>
         </footer>
     }
-}
-
-/// Starts a Stripe subscription checkout session and redirects the current window.
-pub fn start_subscription_checkout(store: crate::store::AppStore, busy: RwSignal<bool>) {
-    if busy.get_untracked() {
-        return;
-    }
-    busy.set(true);
-    leptos::task::spawn_local(async move {
-        match crate::api::create_subscription_checkout().await {
-            Ok(url) => {
-                if let Some(w) = web_sys::window() {
-                    let _ = w.location().set_href(&url);
-                }
-            }
-            Err(err) => {
-                if err.contains("Stripe") || err.contains("not configured") || err.contains("dikonfigurasi") {
-                    if let Some(w) = web_sys::window() {
-                        let _ = w.location().set_href("/dashboard");
-                    }
-                } else {
-                    store.notify(err);
-                }
-            }
-        }
-        busy.set(false);
-    });
 }

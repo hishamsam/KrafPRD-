@@ -1,0 +1,28 @@
+services:
+  krafprd:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: krafprd
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      PORT: 8787
+      DATA_DIR: /app/data
+      KRAFPRD_STATIC_DIR: /app/dist
+      APP_ORIGIN: "${APP_ORIGIN:-http://localhost:8787}"
+      KRAFPRD_SELF_HOSTED: "${KRAFPRD_SELF_HOSTED:-true}"
+      LLM_PROVIDER: "${LLM_PROVIDER:-openai}"
+      OPENAI_BASE_URL: "${OPENAI_BASE_URL:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      OPENAI_MODEL: "${OPENAI_MODEL:-}"
+      OPENAI_PRD_MODEL: "${OPENAI_PRD_MODEL:-}"
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

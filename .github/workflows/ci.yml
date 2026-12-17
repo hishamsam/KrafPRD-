@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-check-and-test:
+    name: Check & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & wasm target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check host server and WASM client
+        run: |
+          cargo check -p krafprd-server
+          cargo check -p krafprd-app --target wasm32-unknown-unknown
+
+      - name: Run Rust unit tests
+        run: |
+          cargo test -p krafprd-server --bins
+          cargo test -p krafprd-markdown
+
+  build-wasm-and-smoke:
+    name: Build WASM & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & wasm target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk
+        uses: jetli/trunk-action@v0.5.0
+        with:
+          version: v0.22.2
+
+      - name: Build WASM client & server
+        run: |
+          cd crates/app && trunk build --release
+          cd ../..
+          cargo build --release -p krafprd-server
+
+      - name: API smoke test against mock LLM
+        run: |
+          python3 scripts/mock_llm.py &
+          MOCK_PID=$!
+          KRAFPRD_MOCK_UPSTREAM=http://127.0.0.1:8899 DATA_DIR=/tmp/krafprd-ci-data ./target/release/krafprd-server &
+          SERVER_PID=$!
+          trap "kill $MOCK_PID $SERVER_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/api/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          bash scripts/smoke.sh

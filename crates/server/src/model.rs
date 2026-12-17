@@ -461,6 +461,7 @@ impl UserRow {
         }
     }
 
+    #[cfg(test)]
     pub fn is_premium(&self) -> bool {
         self.tier_override == "free_premium" || self.has_active_subscription()
     }
@@ -484,8 +485,15 @@ pub struct UserPlanSummary {
     pub idea: String,
     pub language: String,
     pub status: String,
+    pub step: i64,
+    pub model_provider: Option<String>,
+    pub model_name: Option<String>,
+    pub stack_tags: Vec<String>,
     pub document_count: i64,
     pub latest_version: Option<i64>,
+    pub feature_count: i64,
+    pub task_count: i64,
+    pub done_task_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }

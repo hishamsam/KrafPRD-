@@ -73,6 +73,7 @@ TECH = {
     "frontend": "Next.js",
     "backend": "Node.js (Fastify)",
     "database": "PostgreSQL",
+    "auth": "Better Auth",
     "deployment": "Railway",
     "rationale": "Next.js mempercepat UI, Postgres untuk data transaksi, Railway mudah dioperasi.",
 }

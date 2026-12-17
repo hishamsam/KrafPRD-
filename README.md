@@ -26,11 +26,23 @@ crates/
   server/     Axum API, SQLx repository, prompts, BYOM LLM engine
   app/        Leptos CSR client (index.html, assets/style.css, Trunk.toml)
   markdown/   Dependency-free Markdown renderer shared by the PRD view
-legacy/       Original Node/React implementation (kept for reference only)
 scripts/      Mock LLM server and API smoke test
+tests/        Playwright end-to-end test suite
+docs/         Architecture decision records and deployment guides
 ```
 
-## Prerequisites
+## Quick Start (Docker)
+
+The fastest way to self-host KrafPRD is with Docker Compose:
+
+```bash
+cp .env.example .env   # optional — works out of the box with browser BYOM
+docker compose up -d
+```
+
+Then open `http://localhost:8787`. All open-source features (unlimited PRDs, PDF export, and Full Agent Execution Handoff) are unlocked by default in self-hosted mode.
+
+## Prerequisites (Local Development)
 
 - Rust stable with the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`)
 - Trunk 0.22+ (`cargo install trunk` or a prebuilt binary)
@@ -55,57 +67,33 @@ npm start
 - API server: `http://localhost:8787`
 - Health check: `GET /api/health`
 
-Environment variables (all optional):
+Environment variables (all optional — see [.env.example](./.env.example)):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `8787` | API listen port |
 | `DATA_DIR` | `./data` | Directory for `prd.sqlite` |
 | `KRAFPRD_STATIC_DIR` | `crates/app/dist` | Built SPA directory served by Axum |
+| `APP_ORIGIN` | `http://localhost:8787` | Allowed CORS origin, cookies, and OAuth/Stripe base URL |
+| `KRAFPRD_SELF_HOSTED` | `true` | Open-source mode (unlimited PRDs, PDF export, Full Agent Handoff) |
 | `LLM_PROVIDER` | `openai` | Fallback provider when BYOM is not configured |
 | `LLM_PROTOCOL` | from preset | `openai`, `anthropic` or `gemini` |
-| `OPENAI_BASE_URL` | from preset | Fallback API base URL |
+| `OPENAI_BASE_URL` | from preset | Fallback API base URL (e.g. Ollama `http://localhost:11434/v1`) |
 | `OPENAI_API_KEY` | empty | Fallback API key |
 | `OPENAI_MODEL` | preset default | Fallback primary model |
 | `OPENAI_PRD_MODEL` | `OPENAI_MODEL` | Fallback PRD writer model |
+| `ALLOW_PASSWORD_AUTH` | `true` | Enables email/password auth alongside Google OAuth |
+| `GOOGLE_CLIENT_ID` / `_SECRET` | empty | Optional Google OAuth 2.0 login |
+| `ADMIN_EMAILS` | empty | Comma-separated emails auto-elevated to `admin` role |
+| `ADMIN_KEY` | empty | Enables `X-Admin-Key`-guarded endpoints; empty = disabled |
 | `KRAFPRD_MOCK_UPSTREAM` | unset | Dev-only proxy target for `/api/mock/*` (E2E) |
-| `APP_ORIGIN` | `http://localhost:8787` | Allowed CORS origin and Stripe success/cancel base URL |
-| `ADMIN_KEY` | empty | Enables `X-Admin-Key`-guarded endpoints; empty = they do not exist |
-| `STRIPE_SECRET_KEY` | empty | Enables paid handoff checkout when set |
-| `STRIPE_WEBHOOK_SECRET` | empty | Verifies `POST /api/billing/webhook` |
-| `STRIPE_PRICE_HANDOFF` / `_PRD_BUNDLE` / `_BOTH` | empty | One-time Stripe price ids |
 
-## Paid handoff (optional)
+## Open-Source & Self-Hosted by Default
 
-The free/BYOK flow is unchanged and never requires an account. Only the **Agent
-Execution Handoff** (`GET /api/plan/{id}/agent-handoff`) is gated: without a
-purchase it returns a short labelled preview; a purchase unlocks the full
-agent prompt, Context7 setup, PRD reference and task details.
+KrafPRD is 100% open source (MIT) with zero feature paywalls or quotas:
 
-- `POST /api/plan/{id}/purchase-link` `{"feature":"handoff"}` → Stripe Checkout URL
-- `POST /api/billing/webhook` → Stripe `checkout.session.completed` (signature verified in-process)
-- `GET /api/plan/{id}/entitlements` → `{features, handoffToken, paymentsEnabled}`
-
-With no Stripe env vars, the app runs exactly as before and the buy button
-reports that payments are not configured.
-
-### Recovery & support (no accounts)
-
-A purchase gets an opaque `claim_secret` and the tasks page shows
-`GET /api/claim/{secret}` — the buyer's only way back if they lose the device.
-There is no account to manage.
-
-Admin (all 404 when `ADMIN_KEY` is unset, guarded by the `X-Admin-Key` header):
-
-```bash
-curl -H "X-Admin-Key: $ADMIN_KEY" "localhost:8787/api/admin/purchases?email=buyer@example.com"
-curl -X POST -H "X-Admin-Key: $ADMIN_KEY" "localhost:8787/api/admin/purchases/<stripeId>/rotate"
-```
-
-`rotate` invalidates the old link and returns the new one. Use the Stripe
-dashboard for revenue, refunds and tax.
-
-To reuse a database created by the legacy Node server, start with `DATA_DIR=./legacy/server/data`. The SQLx migration is idempotent and adds any missing columns.
+- Unlimited PRD generation, PDF export, and **Full Agent Execution Handoff** (`GET /api/plan/{id}/agent-handoff`) are unlocked out of the box for anonymous and signed-in users alike.
+- You can use KrafPRD immediately without creating an account, or optionally register local accounts (or enable Google OAuth) to organize saved plans per user and manage workspace roles in `/dashboard` and `/admin`.
 
 ## BYOM
 
@@ -131,7 +119,11 @@ bash scripts/smoke.sh
 
 ## Design System
 
-See [DESIGN.md](./DESIGN.md). Light "Mineral Alabaster" and dark "Obsidian Slate" OKLCH palettes, a single cobalt accent reserved for active states, 1.75px authored SVG icons, and a sticky operation-mode workbench.
+See [DESIGN.md](./DESIGN.md). Redesigned with Hallmark (`Terrazzo` theme, `modern-minimal`, `app` scope): Off-white warm stone paper (`light`) and Black stone (`dark`) OKLCH palettes, `Syne` + `Onest` + `JetBrains Mono`, `0px` architectural corners, `2px` ink rules, and a single rust signal.
+
+## Contributing & Community
+
+Contributions are welcome! Please read [CONTRIBUTING.md](./CONTRIBUTING.md), [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md), and [SECURITY.md](./SECURITY.md) before opening an issue or pull request.
 
 ## License
 

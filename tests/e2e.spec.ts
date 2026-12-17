@@ -134,7 +134,7 @@ test.describe("KrafPRD E2E — Rust server + Leptos client", () => {
     const layers = await page.locator(".combobox-input").evaluateAll((els) =>
       els.map((el) => (el as HTMLInputElement).value),
     );
-    expect(layers).toEqual(["Next.js", "Node.js (Fastify)", "PostgreSQL", "Railway"]);
+    expect(layers).toEqual(["Next.js", "Node.js (Fastify)", "PostgreSQL", "Better Auth", "Railway"]);
     await page.locator(".stepper-actions .btn.primary").click();
 
     // --- Feature blueprint -------------------------------------------------

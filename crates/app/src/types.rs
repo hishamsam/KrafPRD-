@@ -129,6 +129,8 @@ pub struct AuthMeResponse {
     pub authenticated: bool,
     #[serde(rename = "google_oauth_enabled", default)]
     pub google_oauth_enabled: bool,
+    #[serde(rename = "self_hosted", default)]
+    pub self_hosted: bool,
     pub user: Option<AuthUser>,
 }
 
@@ -153,10 +155,45 @@ pub struct DashboardPlanSummary {
     pub idea: String,
     pub language: String,
     pub status: String,
+    #[serde(default = "default_step")]
+    pub step: i64,
+    #[serde(default)]
+    pub model_provider: Option<String>,
+    #[serde(default)]
+    pub model_name: Option<String>,
+    #[serde(default)]
+    pub stack_tags: Vec<String>,
     pub document_count: i64,
     pub latest_version: Option<i64>,
+    #[serde(default)]
+    pub feature_count: i64,
+    #[serde(default)]
+    pub task_count: i64,
+    #[serde(default)]
+    pub done_task_count: i64,
     pub created_at: String,
     pub updated_at: String,
+}
+
+fn default_step() -> i64 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceStats {
+    #[serde(default)]
+    pub total_plans: i64,
+    #[serde(default)]
+    pub prd_ready_plans: i64,
+    #[serde(default)]
+    pub total_prds: i64,
+    #[serde(default)]
+    pub total_features: i64,
+    #[serde(default)]
+    pub total_tasks: i64,
+    #[serde(default)]
+    pub done_tasks: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -192,14 +229,19 @@ pub struct ManualPaymentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardData {
-    pub user: AuthUser,
+    #[serde(default)]
+    pub user: Option<AuthUser>,
     pub effective_tier: String,
+    #[serde(default)]
+    pub license: String,
     pub is_premium: bool,
     pub free_prd_limit: i64,
     pub prd_generations_used: i64,
     pub remaining_free_prds: Option<i64>,
     pub payments_enabled: bool,
     pub has_stripe_customer: bool,
+    #[serde(default)]
+    pub stats: WorkspaceStats,
     #[serde(default)]
     pub manual_payment_config: Option<ManualPaymentConfig>,
     #[serde(default)]

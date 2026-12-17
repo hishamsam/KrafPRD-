@@ -2,80 +2,71 @@
 name: KrafPRD
 description: Open-source BYOM product specification and PRD studio in Bahasa Melayu and English
 colors:
-  primary: "#F6C90E"
-  charcoal: "#303841"
-  slate: "#3A4750"
-  signal-yellow: "#F6C90E"
-  background: "#EEEEEE"
-  surface: "#E2E5E8"
-  card: "#FFFFFF"
-  foreground: "#303841"
-  muted-foreground: "#46525D"
-  border: "#D3D8DD"
-  success: "#2B7A4B"
-  warning: "#8A5600"
-  destructive: "#B3261E"
+  paper-light: "oklch(96% 0.009 82)"
+  plate-light: "oklch(99.5% 0.003 82)"
+  ink-light: "oklch(16% 0.006 60)"
+  accent-light: "oklch(53% 0.15 38)"
+  paper-dark: "oklch(14% 0.005 60)"
+  plate-dark: "oklch(19.5% 0.006 60)"
+  ink-dark: "oklch(96% 0.01 80)"
+  accent-dark: "oklch(68% 0.14 40)"
 typography:
+  display:
+    fontFamily: "Syne, ui-sans-serif, sans-serif"
+    fontWeight: 700
+    letterSpacing: "-0.025em"
+    lineHeight: 1.05
   body:
-    fontFamily: "Plus Jakarta Sans, ui-sans-serif, system-ui, sans-serif"
+    fontFamily: "Onest, ui-sans-serif, sans-serif"
     fontSize: "1rem"
     fontWeight: 400
-    lineHeight: 1.6
+    lineHeight: 1.55
   mono:
     fontFamily: "JetBrains Mono, ui-monospace, monospace"
-    fontSize: "0.84rem"
+    fontSize: "0.75rem"
     fontWeight: 500
 rounded:
-  md: "8px"
-  lg: "12px"
-  xl: "16px"
+  card: "0px"
+  pill: "0px"
 ---
 
-# Design System: KrafPRD
+# Design System: KrafPRD (Hallmark · Terrazzo)
 
 ## Overview
 
-**Creative North Star: "The Charcoal Drafting Studio"**
+KrafPRD uses the **Terrazzo** design system (`modern-minimal`, `app` scope) dealt via Hallmark: an architectural specification workbench built around warm stone paper (`Off-white` light mode) and deep obsidian stone (`Black` dark mode), crisp `0px` radii, `2px` ink rules, hard offset shadows (`10px 10px 0`), and a single rust signal (`--color-accent`) reserved for active steps, selected states, codes, and focus rings.
 
-KrafPRD pairs an Operate-mode planning workbench with a Read-mode PRD document canvas. Surfaces use soft grey studio paper in light mode and charcoal in dark mode, anchored by a four-stop palette (`#303841` Charcoal, `#3A4750` Slate, `#F6C90E` Signal Yellow, `#EEEEEE` Paper Grey). Yellow is reserved for primary actions and active state markers; text and borders stay charcoal/slate.
+## Tokens
 
-**Key Characteristics:**
-- Layered surface hierarchy separating recessed rails (`surface`) from elevated cards (`card`) and canvas (`background`).
-- Consistent 1.75px stroke SVG iconography across navigation, stack layers, and document actions.
-- Drafting dot-grid blueprint graph connecting `PRD → Features → Sub-features` with slate connectors.
+All colours, typography, spacing (`--space-3xs` through `--space-4xl`), z-index layers, durations (`--dur-micro`, `--dur-short`, `--dur-long`), and easings live in `crates/app/assets/tokens.css` and `crates/app/assets/base.css`. No colour literal or `font-family` declaration appears outside the token files.
 
-## Colors
+### Light Mode (Terrazzo Off-white)
+- `--color-paper`: `oklch(96% 0.009 82)`
+- `--color-paper-2`: `oklch(92% 0.012 82)`
+- `--color-paper-3`: `oklch(87.5% 0.014 80)`
+- `--color-plate`: `oklch(99.5% 0.003 82)`
+- `--color-ink`: `oklch(16% 0.006 60)`
+- `--color-accent`: `oklch(53% 0.15 38)` (rust)
 
-### Primary
-- **Signal Yellow** (`#F6C90E`, token `--cta`): Primary buttons, active step/language indicators, progress fill and selection. Always paired with Charcoal text (`--cta-on`). In dark mode it doubles as the accent for links and focus states.
-- **Slate** (`#3A4750`, token `--accent` in light mode): Links, active outlines, icon emphasis and the blueprint root node.
-- **Charcoal** (`#303841`): Light-mode typography, topbar brand mark, and dark-mode elevated surfaces.
-
-### Neutral
-- **Paper Grey** (`#EEEEEE`): Primary light canvas.
-- **Drafting Wash** (`#E2E5E8`): Segmented wells, recessed rails, and Kanban columns.
-- **Dark canvas** (`#22282F`) with Charcoal cards (`#303841`) in dark mode.
+### Dark Mode (Terrazzo Black)
+- `--color-paper`: `oklch(14% 0.005 60)`
+- `--color-paper-2`: `oklch(18% 0.006 60)`
+- `--color-paper-3`: `oklch(22.5% 0.007 60)`
+- `--color-plate`: `oklch(19.5% 0.006 60)`
+- `--color-ink`: `oklch(96% 0.01 80)`
+- `--color-accent`: `oklch(68% 0.14 40)` (lifted rust)
 
 ## Typography
 
-**Body Font:** `Plus Jakarta Sans` with system-ui fallback across all UI chrome, headings, and prose.
-**Mono Font:** `JetBrains Mono` strictly for model identifiers, API base URLs, version tags, feature codes, and Markdown code blocks.
+- **Display:** `Syne` 700, `-0.025em` tracking, sentence case, `text-wrap: balance`.
+- **Body & UI Labels:** `Onest` 400 and 500, `1rem` base (`16px`), sentence case, untracked.
+- **Codes & Measures:** `JetBrains Mono` 500 strictly for step codes (`01`..`06`), feature codes (`F1`..`Fn`), model IDs, CLI commands, tabular counts, and Markdown code blocks. Never used on general UI labels or badges.
 
-## Layout
+## Surfaces & Controls
 
-- Persistent sticky `TopBar` (`58px` min-height) housing brand mark, responsive wizard progress rail, active BYOM pill, `BM | EN` switcher, and theme toggle.
-- PRD Read view constrains prose to `74ch` with a sticky section outline rail and collapsible AI revision chat rail.
-
-## Elevation & Depth
-
-Surfaces rely on crisp `1px` borders, tonal layering (`surface` vs `card`), and restrained elevation shadows on interactive cards, floating stepper docks, and overlays (`ByomDrawer`, `HistoryDrawer`, `TechCombobox`, `Toast`).
-
-## Do's and Don'ts
-
-### Do:
-- **Do** keep all UI and generated prompts localized strictly to Bahasa Melayu (`ms`) and English (`en`).
-- **Do** show the active BYOM model in the top bar across every screen and respect `prefers-reduced-motion`.
-
-### Don't:
-- **Don't** use raw Unicode emojis in place of the SVG icon system.
-- **Don't** render eyebrow kickers, gradient text, or side-stripe borders on cards.
+- **Radius:** `0px` everywhere (`--radius-card: 0px`, `--radius-pill: 0px`).
+- **Primary CTA:** Ink-filled `.btn.primary` (`--color-ink` fill with `--color-paper` text).
+- **Secondary / Ghost:** Outlined (`2px solid var(--color-ink)` or `1px solid var(--color-rule)`), transparent background.
+- **Active Tabs & Switches:** `--color-plate` fill with a `2px` `--color-accent` bottom inset rule.
+- **Inputs & Focus:** Constant `1px solid var(--color-muted)` border; `:focus-visible` uses an instant `2px solid var(--color-focus)` outline (`outline-offset: -3px` inside fields).
+- **Accessibility & Motion:** Every animated transition uses `--dur-micro` / `--dur-short` on `background-color`, `color`, `border-color`, `transform`, or `opacity`, with `prefers-reduced-motion: reduce` fallback and `overflow-x: clip` on `html, body`.

@@ -23,6 +23,8 @@ pub struct AppStore {
     pub reset_token: RwSignal<Option<String>>,
     pub user: RwSignal<Option<AuthUser>>,
     pub google_oauth_enabled: RwSignal<bool>,
+    #[allow(dead_code)]
+    pub self_hosted: RwSignal<bool>,
     pub toast: RwSignal<Option<String>>,
 }
 
@@ -65,6 +67,7 @@ impl AppStore {
             reset_token: RwSignal::new(None),
             user: RwSignal::new(None),
             google_oauth_enabled: RwSignal::new(true),
+            self_hosted: RwSignal::new(true),
             toast: RwSignal::new(None),
         };
         if was_expired {
@@ -231,13 +234,16 @@ impl AppStore {
         }
     }
 
+    #[allow(dead_code)]
     pub fn load_session(&self) {
         let user = self.user;
         let google_oauth_enabled = self.google_oauth_enabled;
+        let self_hosted = self.self_hosted;
         let store = *self;
         leptos::task::spawn_local(async move {
             if let Ok(resp) = crate::api::auth_me().await {
                 google_oauth_enabled.set(resp.google_oauth_enabled);
+                self_hosted.set(resp.self_hosted);
                 user.set(resp.user);
             }
             if let Some(win) = web_sys::window() {

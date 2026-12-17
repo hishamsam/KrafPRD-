@@ -286,20 +286,6 @@ pub(super) async fn generate_prd(
     llm::assert_ready(&cfg)?;
 
     if let Some(ref u) = user {
-        if !u.is_premium() {
-            let limit = db::get_free_prd_limit(&state.pool).await?;
-            if u.prd_generations_used >= limit {
-                return Err(AppError::new(
-                    axum::http::StatusCode::PAYMENT_REQUIRED,
-                    format!(
-                        "Had penjanaan PRD Percuma anda telah habis ({used}/{limit}). Langgan RM 12/bulan untuk penjanaan tanpa had dan menyokong kos pengehosan VPS. / Your Free Tier PRD generation quota is exhausted ({used}/{limit}). Subscribe for RM 12/month for unlimited PRDs and to support VPS hosting.",
-                        used = u.prd_generations_used,
-                        limit = limit,
-                    ),
-                )
-                .with_code("QUOTA_EXCEEDED"));
-            }
-        }
         db::increment_prd_generations_used(&state.pool, &u.id).await?;
     }
 
@@ -993,7 +979,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn free_tier_prd_quota_enforced_and_continue_does_not_increment() {
+    async fn unlimited_prd_generation_and_continue_does_not_increment() {
         use axum::body::{to_bytes, Body};
         use axum::http::header::{COOKIE, SET_COOKIE};
         use axum::http::{Request, StatusCode};
@@ -1023,7 +1009,8 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("krafprd-quota-route-{}", db::new_id()));
         let pool = db::init_pool(&dir).await.unwrap();
-        let state = AppState::new(pool, crate::config::Config::from_env());
+        let cfg = crate::config::Config::from_env();
+        let state = AppState::new(pool, cfg);
         let app = axum::Router::new()
             .nest(
                 "/api",
@@ -1153,7 +1140,7 @@ mod tests {
         assert_eq!(g2.status(), StatusCode::OK);
         let _ = to_bytes(g2.into_body(), 1024 * 256).await.unwrap();
 
-        // 3rd PRD generation -> blocked with 402 + QUOTA_EXCEEDED.
+        // 3rd PRD generation -> succeeds in open-source mode (no quota lock).
         let g3 = app
             .clone()
             .oneshot(
@@ -1167,10 +1154,8 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(g3.status(), StatusCode::PAYMENT_REQUIRED);
-        let g3_json: Value =
-            serde_json::from_slice(&to_bytes(g3.into_body(), 1024 * 64).await.unwrap()).unwrap();
-        assert_eq!(g3_json["code"], "QUOTA_EXCEEDED");
+        assert_eq!(g3.status(), StatusCode::OK);
+        let _ = to_bytes(g3.into_body(), 1024 * 256).await.unwrap();
 
         // Existing PRD remains readable and manually editable.
         let save_res = app
@@ -1189,25 +1174,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(save_res.status(), StatusCode::OK);
-
-        // Upgrading user to active subscription unlocks PRD generation again.
-        db::update_user_subscription(&state.pool, &u1.id, Some("cus_sub1"), "active", None)
-            .await
-            .unwrap();
-        let g4 = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/plan/generate")
-                    .header("content-type", "application/json")
-                    .header(COOKIE, &cookie)
-                    .body(Body::from(json!({"planId": plan_id, "byom": byom}).to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(g4.status(), StatusCode::OK);
 
         state.pool.close().await;
         let _ = std::fs::remove_dir_all(dir);

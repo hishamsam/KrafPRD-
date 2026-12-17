@@ -24,32 +24,19 @@ pub fn HomePage() -> impl IntoView {
     let pending_attachment = RwSignal::new(Option::<(String, String, String)>::None);
 
     Effect::new(move |_| {
-        if store.user.get().is_some() {
-            leptos::task::spawn_local(async move {
-                if let Ok(plans) = crate::api::list_plans().await {
-                    recent.set(plans.into_iter().take(4).collect());
-                }
-            });
-        } else {
-            recent.set(Vec::new());
-        }
+        let _ = store.user.get();
+        leptos::task::spawn_local(async move {
+            if let Ok(plans) = crate::api::list_plans().await {
+                recent.set(plans.into_iter().take(4).collect());
+            } else {
+                recent.set(Vec::new());
+            }
+        });
     });
-
-    let require_login = move || -> bool {
-        if store.user.get_untracked().is_some() {
-            return true;
-        }
-        store.auth_open.set(true);
-        store.notify(strings(store.lang.get_untracked()).home_login_required_toast);
-        false
-    };
 
     let submit = {
         let navigate = navigate.clone();
         move || {
-            if !require_login() {
-                return;
-            }
             if submitting.get_untracked() {
                 return;
             }
@@ -103,9 +90,6 @@ pub fn HomePage() -> impl IntoView {
     };
 
     let on_file = move |ev: web_sys::Event| {
-        if !require_login() {
-            return;
-        }
         let Some(file) = file_input_element(&ev) else {
             return;
         };
@@ -220,43 +204,18 @@ pub fn HomePage() -> impl IntoView {
                     </ol>
                 </div>
 
-                <div class=move || {
-                    if store.user.get().is_none() {
-                        "idea-card locked"
-                    } else {
-                        "idea-card"
-                    }
-                }>
+                <div class="idea-card">
                     <div class="idea-input-wrap">
                         <textarea
                             class="idea-input"
                             rows="5"
-                            disabled=move || store.user.get().is_none()
+                            aria-label=move || strings(lang.get()).home_heading
                             placeholder=move || strings(lang.get()).home_placeholder
                             prop:value=move || idea.get()
                             on:input=move |ev| idea.set(target_value(&ev))
                             on:keydown=on_keydown
                         ></textarea>
                     </div>
-
-                    <Show when=move || store.user.get().is_none()>
-                        <div class="home-login-gate">
-                            <div class="home-login-gate-copy">
-                                <Icon name="key" size=16/>
-                                <div>
-                                    <strong>{move || strings(lang.get()).home_login_gate_title}</strong>
-                                    <p class="muted small">{move || strings(lang.get()).home_login_gate_desc}</p>
-                                </div>
-                            </div>
-                            <button
-                                type="button"
-                                class="btn primary"
-                                on:click=move |_| store.auth_open.set(true)
-                            >
-                                {move || strings(lang.get()).home_login_gate_btn}
-                            </button>
-                        </div>
-                    </Show>
 
                     <div class="idea-footer">
                         <div class="idea-meta">
@@ -294,8 +253,9 @@ pub fn HomePage() -> impl IntoView {
                             </label>
 
                             <button
+                                type="button"
                                 class="btn primary lg"
-                                disabled=move || store.user.get().is_none() || idea.get().trim().chars().count() < MIN_CHARS || submitting.get()
+                                disabled=move || idea.get().trim().chars().count() < MIN_CHARS || submitting.get()
                                 on:click=move |_| submit_button()
                             >
                                 {move || if submitting.get() {
@@ -318,12 +278,9 @@ pub fn HomePage() -> impl IntoView {
                 })}
 
                 <button
+                    type="button"
                     class=move || if store.is_llm_ready() { "byom-banner ok" } else { "byom-banner" }
-                    on:click=move |_| {
-                        if require_login() {
-                            store.drawer_open.set(true);
-                        }
-                    }
+                    on:click=move |_| store.drawer_open.set(true)
                 >
                     <span class="byom-key-tile"><Icon name="key"/></span>
                     <span class="byom-banner-text">
@@ -348,11 +305,10 @@ pub fn HomePage() -> impl IntoView {
                         let code = format!("{:02}", i + 1);
                         view! {
                             <button
+                                type="button"
                                 class="starter-card"
                                 on:click=move |_| {
-                                    if require_login() {
-                                        idea.set(lang.get_untracked().pick(starter.ms_idea, starter.en_idea).to_string());
-                                    }
+                                    idea.set(lang.get_untracked().pick(starter.ms_idea, starter.en_idea).to_string());
                                 }
                             >
                                 <span class="starter-code" aria-hidden="true">{code}</span>

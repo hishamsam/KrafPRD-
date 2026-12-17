@@ -43,7 +43,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:bookworm-slim AS runtime
 
 ARG GIT_SHA=unknown
-LABEL org.opencontainers.image.revision="${GIT_SHA}" \
+LABEL org.opencontainers.image.title="KrafPRD" \
+      org.opencontainers.image.description="Open-source BYOM specification & PRD studio in Bahasa Melayu and English" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
       org.opencontainers.image.source="https://github.com/hishamsam/KrafPRD-"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
