@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-label="KrafPRD — Open-source BYOM PRD Studio">
+  <rect width="1280" height="640" fill="oklch(96% 0.009 82)"/>
+  <rect x="0" y="0" width="1280" height="640" fill="none" stroke="oklch(16% 0.006 60)" stroke-width="4"/>
+  <g transform="translate(80 196)">
+    <rect width="168" height="168" fill="oklch(16% 0.006 60)"/>
+    <g transform="translate(36 36) scale(4)" fill="none" stroke="oklch(96% 0.009 82)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2.5 20 7v10l-8 4.5L4 17V7l8-4.5Z"/>
+      <path d="M12 2.5v19M4 7l16 10"/>
+    </g>
+    <text x="208" y="112" font-family="Syne, Onest, sans-serif" font-size="92" font-weight="700" letter-spacing="-2">
+      <tspan fill="oklch(16% 0.006 60)">Kraf</tspan><tspan fill="oklch(53% 0.15 38)">PRD</tspan>
+    </text>
+    <text x="212" y="160" font-family="Onest, sans-serif" font-size="26" fill="oklch(27% 0.006 60)">Open-source BYOM PRD studio · Bahasa Melayu &amp; English</text>
+  </g>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="KrafPRD logo">
+  <rect width="512" height="512" fill="oklch(16% 0.006 60)"/>
+  <g transform="translate(112 112) scale(12)" fill="none" stroke="oklch(96% 0.009 82)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 2.5 20 7v10l-8 4.5L4 17V7l8-4.5Z"/>
+    <path d="M12 2.5v19M4 7l16 10"/>
+  </g>
+</svg>

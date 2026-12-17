@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" alt="KrafPRD logo" width="96" height="96">
+</p>
+
 # KrafPRD
 
 **KrafPRD** is an open-source (MIT) **Bring Your Own Model (BYOM)** specification studio that turns a rough product idea into a structured tech stack, discovery answers, an interactive feature blueprint, an implementation-ready PRD, and actionable engineering tasks — strictly in **Bahasa Melayu (`ms`)** and **English (`en`)**.
