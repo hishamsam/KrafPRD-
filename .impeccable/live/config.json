@@ -1,6 +1,0 @@
-{
-  "files": ["crates/app/index.html", "crates/app/dist/index.html"],
-  "insertBefore": "</body>",
-  "commentSyntax": "html",
-  "cspChecked": true
-}
