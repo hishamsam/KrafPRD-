@@ -183,11 +183,17 @@
 .brand-mark {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  background: var(--color-ink);
-  color: var(--color-paper);
+  width: 34px;
+  height: 34px;
+  padding: 1px;
+  background: #F3EFE4;
+  color: #1C1A18;
   border: var(--rule-bar) solid var(--color-ink);
+}
+
+.brand-mark .icon {
+  width: 100%;
+  height: 100%;
 }
 
 .brand-text {

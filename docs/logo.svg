@@ -1,7 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="KrafPRD logo">
-  <rect width="512" height="512" fill="oklch(16% 0.006 60)"/>
-  <g transform="translate(112 112) scale(12)" fill="none" stroke="oklch(96% 0.009 82)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M12 2.5 20 7v10l-8 4.5L4 17V7l8-4.5Z"/>
-    <path d="M12 2.5v19M4 7l16 10"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="KrafPRD funny crab mascot logo">
+  <!-- Terrazzo stone paper card with bold architectural ink border -->
+  <rect width="512" height="512" fill="#F3EFE4"/>
+  <rect x="8" y="8" width="496" height="496" fill="none" stroke="#1C1A18" stroke-width="16"/>
+
+  <!-- Lightbulb idea spark (top right) -->
+  <g transform="translate(332 104) rotate(12)" stroke="#1C1A18" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M0 -42 V-54 M26 -30 L35 -39 M38 0 H50 M-26 -30 L-35 -39 M-38 0 H-50" stroke-width="5"/>
+    <path d="M-20 4 C-26 -14 -14 -30 0 -30 C14 -30 26 -14 20 4 C16 14 12 18 11 26 H-11 C-12 18 -16 14 -20 4 Z" fill="#E8B23A"/>
+    <path d="M-7 26 H7 M-6 34 H6 M-4 41 H4" fill="#D5D0C5"/>
+    <rect x="-9" y="26" width="18" height="14" rx="4" fill="#C9C4B8"/>
+    <path d="M-6 4 Q0 -8 6 4 M0 -2 V22" fill="none" stroke-width="3.5"/>
+  </g>
+
+  <!-- Crab legs (left & right) -->
+  <g fill="#C4502A" stroke="#1C1A18" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Left legs -->
+    <path d="M168 334 C132 332 108 352 98 386 C112 376 128 362 156 354 Z"/>
+    <path d="M184 352 C148 362 128 386 126 420 C142 404 158 386 184 372 Z"/>
+    <path d="M206 362 C178 378 168 404 174 434 C188 416 198 396 216 378 Z"/>
+    <!-- Right legs -->
+    <path d="M312 356 C334 366 342 384 334 406 C324 394 318 380 304 372 Z"/>
+    <path d="M332 344 C362 358 376 384 366 420 C354 400 344 378 324 362 Z"/>
+    <path d="M348 332 C382 342 400 364 402 396 C388 378 372 362 346 350 Z"/>
+  </g>
+
+  <!-- Left arm & claw holding giant pencil -->
+  <g stroke="#1C1A18" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M156 286 C132 282 116 268 108 244 L88 252 C98 286 122 304 156 308 Z" fill="#C4502A"/>
+    <!-- Back claw half -->
+    <path d="M84 256 C52 232 54 178 100 156 C94 184 96 206 112 224 Z" fill="#C4502A"/>
+    <!-- Giant yellow drafting pencil -->
+    <g transform="translate(110 206) rotate(-52)">
+      <!-- Eraser -->
+      <rect x="-82" y="-16" width="22" height="32" rx="6" fill="#E89A84"/>
+      <!-- Ferrule -->
+      <rect x="-62" y="-16" width="16" height="32" fill="#D4CFC4"/>
+      <!-- Pencil body -->
+      <rect x="-46" y="-16" width="128" height="32" fill="#EBB844"/>
+      <line x1="-46" y1="-5" x2="82" y2="-5" stroke-width="4"/>
+      <line x1="-46" y1="6" x2="82" y2="6" stroke-width="4"/>
+      <!-- Wood tip -->
+      <polygon points="82,-16 122,0 82,16" fill="#F2D7B6"/>
+      <!-- Graphite lead -->
+      <polygon points="106,-6.5 122,0 106,6.5" fill="#1C1A18"/>
+    </g>
+    <!-- Front claw thumb gripping pencil -->
+    <path d="M96 254 C128 258 154 230 144 196 C126 208 112 224 94 236 Z" fill="#D45B33"/>
+  </g>
+
+  <!-- Crab body shell -->
+  <path d="M148 286 C140 228 190 184 256 184 C322 184 372 228 364 286 C356 338 312 368 256 368 C200 368 156 338 148 286 Z"
+        fill="#C4502A" stroke="#1C1A18" stroke-width="8" stroke-linejoin="round"/>
+  <!-- Subtle warm belly highlight -->
+  <path d="M180 296 C192 334 222 350 256 350 C290 350 320 334 332 296"
+        fill="none" stroke="#DF6E46" stroke-width="8" stroke-linecap="round" opacity="0.5"/>
+
+  <!-- Folded white paper-boat craft hat ("Kraf") -->
+  <g transform="translate(274 176) rotate(12)" stroke="#1C1A18" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
+    <polygon points="-56,14 0,-42 56,14" fill="#FEFCF9"/>
+    <polygon points="-64,-4 64,-4 44,24 -44,24" fill="#F3EFE4"/>
+    <polygon points="-4,24 0,-42 18,24" fill="#E6E0D3"/>
+    <line x1="0" y1="-42" x2="0" y2="24" stroke-width="4.5"/>
+  </g>
+
+  <!-- Raised eyebrow (goofy excited expression) -->
+  <path d="M174 196 Q194 178 216 184" fill="none" stroke="#1C1A18" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Crooked oversized round nerd glasses + asymmetric googly eyes -->
+  <g stroke="#1C1A18" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Left temple arm -->
+    <path d="M142 260 Q148 242 162 242" fill="none" stroke-width="8"/>
+    <!-- Left lens (BIG manic eye) -->
+    <circle cx="204" cy="252" r="46" fill="#FEFCF9" stroke-width="9"/>
+    <circle cx="204" cy="252" r="39" fill="none" stroke-width="3.5"/>
+    <!-- Left pupil looking slightly inward/up -->
+    <circle cx="195" cy="248" r="10.5" fill="#1C1A18"/>
+    <circle cx="191" cy="244" r="3.8" fill="#FEFCF9"/>
+    <!-- Bridge -->
+    <path d="M250 252 Q262 246 272 254" fill="none" stroke-width="9"/>
+    <!-- Right lens (smaller goofy eye) -->
+    <circle cx="308" cy="260" r="35" fill="#FEFCF9" stroke-width="9"/>
+    <circle cx="308" cy="260" r="28" fill="none" stroke-width="3.5"/>
+    <!-- Right pupil -->
+    <circle cx="314" cy="259" r="7.5" fill="#1C1A18"/>
+    <circle cx="311.5" cy="256.5" r="2.8" fill="#FEFCF9"/>
+    <!-- Right temple arm -->
+    <line x1="342" y1="256" x2="358" y2="254" stroke-width="8"/>
+  </g>
+
+  <!-- Big cheeky toothy grin -->
+  <g stroke="#1C1A18" stroke-width="6.5" stroke-linejoin="round">
+    <path d="M212 310 Q256 322 300 310 Q294 348 256 348 C218 348 212 310 212 310 Z" fill="#FEFCF9"/>
+    <line x1="234" y1="315" x2="234" y2="342" stroke-width="4.5"/>
+    <line x1="256" y1="317" x2="256" y2="347" stroke-width="4.5"/>
+    <line x1="278" y1="315" x2="278" y2="342" stroke-width="4.5"/>
+  </g>
+
+  <!-- Right claw & PRD flowchart blueprint scroll -->
+  <g stroke="#1C1A18" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Top curl behind claw -->
+    <path d="M358 214 C358 198 374 198 378 214 L378 232 L358 232 Z" fill="#E8D8CC"/>
+    <!-- Scroll paper sheet -->
+    <path d="M366 206 C394 206 432 212 452 216 L444 342 C416 338 386 338 364 342 C352 344 352 326 356 294 L366 206 Z" fill="#FEFCF9"/>
+    <!-- Bottom curl -->
+    <path d="M360 338 C360 356 446 360 456 346 C462 338 450 326 436 330 L372 328 Z" fill="#F2E4DA"/>
+    <!-- Chaos scribble -> clean flowchart diagram on scroll -->
+    <g fill="none" stroke="#1C1A18" stroke-width="3.2">
+      <!-- Chaos scribble -->
+      <ellipse cx="386" cy="256" rx="13" ry="9" transform="rotate(-20 386 256)"/>
+      <ellipse cx="386" cy="256" rx="13" ry="8" transform="rotate(35 386 256)"/>
+      <ellipse cx="386" cy="256" rx="11" ry="6" transform="rotate(80 386 256)"/>
+      <!-- Arrow right -->
+      <path d="M402 256 H414 M410 252 L415 256 L410 260"/>
+      <!-- Clean box 1 -->
+      <rect x="417" y="248" width="22" height="15" rx="2"/>
+      <!-- Arrow down -->
+      <path d="M428 263 V278 M424 274 L428 279 L432 274"/>
+      <!-- Clean box 2 & nodes -->
+      <rect x="414" y="281" width="24" height="15" rx="2"/>
+      <rect x="386" y="282" width="16" height="14" rx="2"/>
+      <path d="M402 289 H414"/>
+      <circle cx="378" cy="312" r="7"/>
+      <circle cx="426" cy="312" r="7"/>
+      <path d="M386 289 H378 V305 M394 296 V312 H419 M426 296 V305"/>
+    </g>
+    <!-- Right crab claw gripping top of scroll -->
+    <path d="M386 206 C394 182 426 184 434 206 C438 220 426 244 410 242 C402 240 404 222 396 216 Z" fill="#C4502A"/>
   </g>
 </svg>

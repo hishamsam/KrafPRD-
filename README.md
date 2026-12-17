@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.png" alt="KrafPRD logo" width="96" height="96">
+  <img src="docs/logo.png" alt="KrafPRD mascot logo" width="168" height="168">
 </p>
 
 # KrafPRD
