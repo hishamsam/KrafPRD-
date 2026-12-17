@@ -340,3 +340,56 @@ Buka pelayar web anda dan lawati `https://krafprd.domainanda.com`, kemudian sema
 | Ralat CORS / Google OAuth `redirect_uri_mismatch` | `APP_ORIGIN` tidak sama dengan domain HTTPS sebenar atau ada `/` di hujung | Pastikan `APP_ORIGIN=https://krafprd.domainanda.com` (tiada `/` di hujung) dan URI di Google Console sepadan |
 | Data hilang selepas *redeploy* | Volume `/app/data` belum dipasang | Semak tab **Advanced → Mounts** dan pastikan volume dipasang ke `/app/data` |
 | Penjanaan PRD tergantung (*hang*) | *Response buffering* pada proksi di hadapan VPS (contoh: Cloudflare) | Matikan *buffering* atau uji terus melalui domain tanpa proksi untuk pengesahan |
+
+---
+
+## Fasa 10: Checklist Keselamatan Production (Repo Public + VPS)
+
+Repo KrafPRD kini **public** (MIT). Kod boleh dibaca sesiapa, jadi pastikan perkara berikut disemak pada VPS/Dokploy anda:
+
+### 10.1 Environment Variables (Paling Kritikal)
+
+```env
+# Wajib untuk host awam: halang server membuat request ke URL model lokal/privat (SSRF)
+ALLOW_LOCAL_LLM=0
+
+# Pilih satu mod:
+# - Hosted SaaS dengan billing/quota: set false
+# - Hosted percuma / self-host: biar true (default)
+KRAFPRD_SELF_HOSTED=false
+
+# Pastikan tiada slash di hujung
+APP_ORIGIN=https://krafprd.domainanda.com
+
+# Kunci admin rawak panjang (contoh jana dengan: openssl rand -hex 32)
+ADMIN_KEY=gantikan-dengan-kunci-rawak-panjang
+ADMIN_EMAILS=emelanda@gmail.com
+```
+
+- Semua secret (`STRIPE_SECRET_KEY`, `GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY`, `OPENAI_API_KEY`, `ADMIN_KEY`) **hanya** dalam env panel hosting — jangan pernah commit ke repo.
+- Jangan set `KRAFPRD_MOCK_UPSTREAM` di production (endpoint `/api/mock/*` dimatikan jika env ini tiada).
+- Jika mana-mana kunci pernah ter-expose di chat, issue, log, atau commit lama, **rotate** segera.
+
+### 10.2 Rangkaian & VPS
+
+- Firewall: hanya buka port `22` (SSH), `80`, `443`. Tutup akses awam ke panel Dokploy/port admin (akses melalui VPN, IP allowlist, atau SSH tunnel).
+- SSH: key-only, matikan login kata laluan root.
+- HTTPS: aktif dengan sijil sah (Let's Encrypt/Cloudflare). Paksa redirect HTTP → HTTPS.
+- SQLite (`/app/data/prd.sqlite`) hanya dalam volume Docker; jangan letak dalam direktori yang di-serve statik.
+
+### 10.3 Abuse & Beban
+
+- Letakkan reverse proxy/Cloudflare dengan rate limit untuk `/api/auth/*`, `/api/plan/*`, dan endpoint penjanaan AI.
+- Pantau penggunaan disk dan saiz SQLite; padam/arkib pelan lama jika perlu.
+- Sekatan UI: lampiran `.md`/`.txt` dihadkan 500 KB setiap fail.
+
+### 10.4 Sandaran & Pemulihan
+
+- Backup volume `krafprd-data` (fail `prd.sqlite`) secara berkala ke lokasi luar VPS; backup yang mengandungi data user perlu disulitkan.
+- Uji proses restore sekurang-kurangnya sekali.
+
+### 10.5 Penyelenggaraan Kod
+
+- Aktifkan **Dependabot alerts** dan semak `cargo audit` secara berkala.
+- Repo sudah mempunyai **Secret scanning** dan **Push protection** di GitHub; jangan matikan.
+- Semak log server secara berkala untuk cubaan akses admin atau abuse.
