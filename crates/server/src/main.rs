@@ -9,18 +9,20 @@ mod prompts;
 mod providers;
 mod rag;
 mod routes;
+mod spa;
 mod util;
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::get;
+use axum::routing::{get, MethodRouter};
 use axum::{Json, Router};
 use serde_json::json;
 use tower_http::cors::CorsLayer;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
 use crate::routes::AppState;
+use crate::spa::SpaIndex;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -50,9 +52,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // not send CORS headers (e.g. a local mock). Disabled unless enabled via env.
         .merge(routes::mock_proxy::router());
 
-    let index = config.static_dir.join("index.html");
+    // Index responses go through `SpaIndex` so the optional Umami tracker can
+    // be injected from runtime env (same image, no rebuild). Directory indexes
+    // are disabled so `/` and `/index.html` both flow through the handler.
+    let spa: MethodRouter<AppState> = get({
+        let spa = SpaIndex::new(config.static_dir.join("index.html"), config.umami.clone());
+        move || {
+            let spa = spa.clone();
+            async move { spa.serve().await }
+        }
+    });
     let static_files = ServeDir::new(&config.static_dir)
-        .fallback(ServeFile::new(index));
+        .append_index_html_on_directories(false)
+        .fallback(spa.clone().with_state(state.clone()));
 
     // The SPA is served same-origin, so only the configured origin (plus
     // localhost dev) may call the API cross-origin.
@@ -71,6 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = Router::new()
         .nest("/api", api)
+        .route("/index.html", spa)
         .fallback_service(static_files)
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(cors)

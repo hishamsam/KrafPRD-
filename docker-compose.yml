@@ -18,6 +18,8 @@ services:
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       OPENAI_MODEL: "${OPENAI_MODEL:-}"
       OPENAI_PRD_MODEL: "${OPENAI_PRD_MODEL:-}"
+      UMAMI_SCRIPT_URL: "${UMAMI_SCRIPT_URL:-}"
+      UMAMI_WEBSITE_ID: "${UMAMI_WEBSITE_ID:-}"
     volumes:
       - ./data:/app/data
     healthcheck:

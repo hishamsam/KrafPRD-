@@ -91,6 +91,41 @@ Environment variables (all optional — see [.env.example](./.env.example)):
 | `ADMIN_EMAILS` | empty | Comma-separated emails auto-elevated to `admin` role |
 | `ADMIN_KEY` | empty | Enables `X-Admin-Key`-guarded endpoints; empty = disabled |
 | `KRAFPRD_MOCK_UPSTREAM` | unset | Dev-only proxy target for `/api/mock/*` (E2E) |
+| `UMAMI_SCRIPT_URL` | empty | Umami tracker script URL (e.g. `https://analytics.example.com/script.js`); needs `UMAMI_WEBSITE_ID` |
+| `UMAMI_WEBSITE_ID` | empty | Umami website ID injected as `data-website-id` |
+
+## Analytics (Umami)
+
+KrafPRD injects the [Umami](https://umami.is) tracker into the served SPA shell at runtime (before `</head>`), so the same image works with or without analytics. Umami is cookie-free and the tracker follows History API route changes automatically; no extra pageview calls are needed.
+
+To self-host Umami next to KrafPRD, add these to `.env` (both secrets: `openssl rand -hex 32`):
+
+```dotenv
+UMAMI_APP_SECRET=<random hex>
+UMAMI_DB_PASSWORD=<random hex>
+# UMAMI_PORT=3000
+```
+
+Start both stacks:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.analytics.yml up -d
+```
+
+Then open `http://localhost:3000` (default `admin` / `umami`, you must change the password), add the website `http://localhost:8787`, and copy its website ID into `.env`:
+
+```dotenv
+UMAMI_SCRIPT_URL=http://localhost:3000/script.js
+UMAMI_WEBSITE_ID=<website id from Umami>
+```
+
+Recreate the app so the new env is picked up:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.analytics.yml up -d krafprd
+```
+
+`UMAMI_SCRIPT_URL` must be reachable from the browser, not from inside the Docker network — use your public Umami URL in production (for example `https://analytics.example.com/script.js`).
 
 ## Open-Source & Self-Hosted by Default
 

@@ -59,6 +59,16 @@ impl Billing {
     }
 }
 
+/// Umami analytics tracker. Injected into the served SPA at runtime so a
+/// single image works with or without analytics.
+#[derive(Debug, Clone)]
+pub struct Umami {
+    /// Public URL of the tracker script (e.g. `https://analytics.example.com/script.js`).
+    pub script_url: String,
+    /// Website ID shown in the Umami dashboard (`data-website-id`).
+    pub website_id: String,
+}
+
 /// Google OAuth 2.0 configuration.
 #[derive(Debug, Clone, Default)]
 pub struct GoogleOAuth {
@@ -81,6 +91,7 @@ pub struct Config {
     pub port: u16,
     pub data_dir: PathBuf,
     pub static_dir: PathBuf,
+    pub umami: Option<Umami>,
     pub llm: LlmDefaults,
     pub billing: Billing,
     pub google: GoogleOAuth,
@@ -163,6 +174,22 @@ impl Config {
         let data_dir = PathBuf::from(env_or("DATA_DIR", "./data"));
         let static_dir = PathBuf::from(env_or("KRAFPRD_STATIC_DIR", "crates/app/dist"));
 
+        let umami_script_url = env_or("UMAMI_SCRIPT_URL", "");
+        let umami_website_id = env_or("UMAMI_WEBSITE_ID", "");
+        let umami = match (umami_script_url.is_empty(), umami_website_id.is_empty()) {
+            (false, false) => Some(Umami {
+                script_url: umami_script_url,
+                website_id: umami_website_id,
+            }),
+            (true, true) => None,
+            _ => {
+                tracing::warn!(
+                    "Umami analytics disabled: set both UMAMI_SCRIPT_URL and UMAMI_WEBSITE_ID"
+                );
+                None
+            }
+        };
+
         let admin_emails = env_or("ADMIN_EMAILS", "")
             .split(',')
             .map(crate::auth::normalize_email)
@@ -203,6 +230,7 @@ impl Config {
             port,
             data_dir,
             static_dir,
+            umami,
             admin_key: env_or("ADMIN_KEY", ""),
             admin_emails,
             self_hosted_override,

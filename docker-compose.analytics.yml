@@ -1,0 +1,55 @@
+# Optional self-hosted Umami analytics stack for KrafPRD.
+#
+# Required in .env (generate each with `openssl rand -hex 32`):
+#   UMAMI_APP_SECRET
+#   UMAMI_DB_PASSWORD
+#
+# Start/update (this file always runs together with docker-compose.yml):
+#   docker compose -f docker-compose.yml -f docker-compose.analytics.yml up -d
+#
+# Then add KRAFPRD's origin (e.g. http://localhost:8787) as a website in Umami
+# and set UMAMI_SCRIPT_URL + UMAMI_WEBSITE_ID for the krafprd service.
+services:
+  umami:
+    image: ghcr.io/umami-software/umami:latest
+    container_name: krafprd-umami
+    restart: unless-stopped
+    ports:
+      # Browse Umami on this port; the tracker script URL must use the same
+      # public port/host. On a Dokploy VPS port 3000 may be the panel, so
+      # override UMAMI_PORT in .env.
+      - "${UMAMI_PORT:-3000}:3000"
+    environment:
+      DATABASE_TYPE: postgresql
+      DATABASE_URL: "postgresql://umami:${UMAMI_DB_PASSWORD:?Set UMAMI_DB_PASSWORD in .env}@umami-db:5432/umami"
+      APP_SECRET: "${UMAMI_APP_SECRET:?Set UMAMI_APP_SECRET in .env}"
+      DISABLE_TELEMETRY: "1"
+    depends_on:
+      umami-db:
+        condition: service_healthy
+    init: true
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/heartbeat"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  umami-db:
+    image: postgres:15-alpine
+    container_name: krafprd-umami-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: umami
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: "${UMAMI_DB_PASSWORD:?Set UMAMI_DB_PASSWORD in .env}"
+    volumes:
+      - umami-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U umami -d umami"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  umami-db-data:

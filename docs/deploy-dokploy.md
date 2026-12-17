@@ -241,6 +241,17 @@ STRIPE_WEBHOOK_SECRET=whsec_xxxx
 STRIPE_PRICE_SUBSCRIPTION=price_xxxx
 ```
 
+#### E. Analitik Umami (Pilihan)
+
+KrafPRD menyuntik skrip Umami ke dalam SPA semasa runtime, jadi imej Docker yang sama boleh digunakan dengan atau tanpa analitik. Daftar laman di papan pemuka Umami anda (self-host atau Umami Cloud), kemudian tambah:
+
+```env
+UMAMI_SCRIPT_URL=https://analytics.domainanda.com/script.js
+UMAMI_WEBSITE_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+```
+
+> `UMAMI_SCRIPT_URL` mesti boleh diakses dari pelayar pengunjung, bukan dari dalam rangkaian Docker. Selepas menukar nilai ini, redeploy/restart aplikasi. Untuk menjalankan Umami sendiri bersama KrafPRD melalui Docker Compose, lihat [README](../README.md#analytics-umami).
+
 Selepas selesai memasukkan semua pemboleh ubah, klik **Save**.
 
 ---
