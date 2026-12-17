@@ -119,7 +119,7 @@ bash scripts/smoke.sh
 
 ## Design System
 
-See [DESIGN.md](./DESIGN.md). Redesigned with Hallmark (`Terrazzo` theme, `modern-minimal`, `app` scope): Off-white warm stone paper (`light`) and Black stone (`dark`) OKLCH palettes, `Syne` + `Onest` + `JetBrains Mono`, `0px` architectural corners, `2px` ink rules, and a single rust signal.
+See [DESIGN.md](./docs/DESIGN.md). Redesigned with Hallmark (`Terrazzo` theme, `modern-minimal`, `app` scope): Off-white warm stone paper (`light`) and Black stone (`dark`) OKLCH palettes, `Syne` + `Onest` + `JetBrains Mono`, `0px` architectural corners, `2px` ink rules, and a single rust signal.
 
 ## Contributing & Community
 
