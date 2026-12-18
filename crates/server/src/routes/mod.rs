@@ -13,6 +13,7 @@ use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 
 use crate::config::Config;
+use crate::error::AppResult;
 
 /// Events pushed to `GET /api/plan/generation/stream` subscribers.
 #[derive(Debug, Clone)]
@@ -25,20 +26,23 @@ pub enum GenEvent {
 pub struct AppState {
     pub pool: SqlitePool,
     pub config: Arc<Config>,
+    pub auth: even_better_auth::BetterAuth,
     pub http: reqwest::Client,
     pub jobs: Arc<Mutex<HashMap<String, serde_json::Value>>>,
     pub subscribers: Arc<Mutex<HashMap<String, broadcast::Sender<GenEvent>>>>,
 }
 
 impl AppState {
-    pub fn new(pool: SqlitePool, config: Config) -> Self {
-        Self {
+    pub async fn new(pool: SqlitePool, config: Config) -> AppResult<Self> {
+        let auth = crate::auth::build_better_auth(&pool, &config).await?;
+        Ok(Self {
             pool,
             config: Arc::new(config),
+            auth,
             http: reqwest::Client::new(),
             jobs: Arc::new(Mutex::new(HashMap::new())),
             subscribers: Arc::new(Mutex::new(HashMap::new())),
-        }
+        })
     }
 
     pub fn sender_for(&self, plan_id: &str) -> broadcast::Sender<GenEvent> {

@@ -149,6 +149,15 @@ async fn update_user_role(
         }
     }
 
+    let mut ba_role = even_better_auth::db::Record::new();
+    ba_role.insert("role".into(), json!(role));
+    state
+        .auth
+        .context()
+        .internal_adapter
+        .update_user(&user_id, ba_role)
+        .await
+        .map_err(crate::auth::better_auth_error)?;
     let updated = db::update_user_role_returning(&state.pool, &user_id, role)
         .await?
         .ok_or_else(|| AppError::not_found("Pengguna tidak ditemui. / User not found."))?;
@@ -380,7 +389,7 @@ mod tests {
             .into_iter()
             .map(crate::auth::normalize_email)
             .collect();
-        (AppState::new(pool, cfg), dir)
+        (AppState::new(pool, cfg).await.unwrap(), dir)
     }
 
     fn cookie_pair(set_cookie: &str) -> String {

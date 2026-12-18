@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::auth::OptionalAuthUser;
+use crate::auth::{GuestId, OptionalAuthUser};
 use crate::db::{self, NewTask, PlanPatch};
 use crate::error::{AppError, AppResult};
 use crate::llm;
@@ -124,11 +124,12 @@ fn normalize_question_items(
 pub(super) async fn questions(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
     let follow_up = body.get("followUp").and_then(Value::as_bool).unwrap_or(false);
-    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let byom = parse_byom(&body)?;
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
     llm::assert_ready(&cfg)?;
@@ -207,10 +208,11 @@ pub(super) async fn questions(
 pub(super) async fn recommend_tech(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let byom = parse_byom(&body)?;
     sync_plan_model_meta(&state, &plan.id, &byom, false).await?;
 
@@ -495,10 +497,11 @@ fn apply_subfeatures_backfill(roadmap: &mut Roadmap, backfill: &Value) {
 pub(super) async fn generate_roadmap(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let byom = parse_byom(&body)?;
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
     llm::assert_ready(&cfg)?;
@@ -621,12 +624,14 @@ pub(super) async fn generate_roadmap(
 pub(super) async fn roadmap_status(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let plan = require_plan_access(
         &state,
         query.get("planId").map(String::as_str).unwrap_or(""),
         user.as_ref(),
+        guest.as_deref(),
     )
     .await?;
     if plan.roadmap.is_none() {
@@ -643,10 +648,11 @@ pub(super) async fn roadmap_status(
 pub(super) async fn save_roadmap(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    let plan = require_plan_access(&state, &plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, &plan_id, user.as_ref(), guest.as_deref()).await?;
 
     let prev_features = db::list_features(&state.pool, &plan.id)
         .await?
@@ -905,7 +911,7 @@ mod tests {
         let plan = db::create_plan(&pool, "Sistem tempahan klinik", "ms", None, None)
             .await
             .unwrap();
-        let state = AppState::new(pool.clone(), crate::config::Config::from_env());
+        let state = AppState::new(pool.clone(), crate::config::Config::from_env()).await.unwrap();
 
         let body = json!({
             "planId": plan.id,

@@ -197,6 +197,9 @@ pub struct Plan {
     pub model_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
+    /// Anonymous browser owner token hash. Internal only; never serialized.
+    #[serde(skip)]
+    pub guest_id: Option<String>,
     pub workspace_id: Option<String>,
     pub workspace_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -255,6 +258,7 @@ pub struct PlanRow {
     pub model_provider: Option<String>,
     pub model_name: Option<String>,
     pub user_id: Option<String>,
+    pub guest_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -291,6 +295,7 @@ impl PlanRow {
             model_provider: self.model_provider,
             model_name: self.model_name,
             user_id: self.user_id,
+            guest_id: self.guest_id,
             generated_prd: None,
             versions: None,
             created_at: self.created_at,

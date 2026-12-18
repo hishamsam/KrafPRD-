@@ -102,6 +102,8 @@ pub struct Config {
     pub resend_from: String,
     /// Empty disables `X-Admin-Key` header auth (admin User role via `ADMIN_EMAILS` still works).
     pub admin_key: String,
+    /// Signing secret for the Better Auth Rust engine.
+    pub better_auth_secret: String,
     /// Comma-separated emails automatically elevated to `admin` role.
     pub admin_emails: Vec<String>,
     /// Optional override for open-source self-hosted mode (`KRAFPRD_SELF_HOSTED`).
@@ -206,6 +208,14 @@ impl Config {
             Err(_) => true,
         };
 
+        let better_auth_secret = env_or(
+            "BETTER_AUTH_SECRET",
+            env_or(
+                "AUTH_SECRET",
+                "krafprd-better-auth-development-secret-change-me",
+            ),
+        );
+
         let billing = Billing {
             secret_key: env_or("STRIPE_SECRET_KEY", ""),
             webhook_secret: env_or("STRIPE_WEBHOOK_SECRET", ""),
@@ -232,6 +242,7 @@ impl Config {
             static_dir,
             umami,
             admin_key: env_or("ADMIN_KEY", ""),
+            better_auth_secret,
             admin_emails,
             self_hosted_override,
             password_auth_enabled,

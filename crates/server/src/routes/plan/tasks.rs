@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::auth::OptionalAuthUser;
+use crate::auth::{GuestId, OptionalAuthUser};
 use crate::db::{self, NewTask};
 use crate::error::{AppError, AppResult};
 use crate::llm::{self, ByomConfig};
@@ -150,10 +150,11 @@ fn resolve_task_feature_id(
 pub(super) async fn start_generation(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let byom = parse_byom(&body)?;
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, false);
     llm::assert_ready(&cfg)?;
@@ -367,11 +368,12 @@ pub(super) async fn broadcast_tasks(state: &AppState, plan_id: &str) -> AppResul
 pub(super) async fn generation_stream(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Response> {
     let plan_id = query.get("planId").cloned().unwrap_or_default();
     if let Some(plan) = db::get_plan(&state.pool, &plan_id).await? {
-        check_plan_access(&plan, user.as_ref())?;
+        check_plan_access(&plan, user.as_ref(), guest.as_deref())?;
     }
     let sender = state.sender_for(&plan_id);
     // Subscribe before snapshotting `current` so no transition is missed between them.
@@ -420,11 +422,12 @@ pub(super) async fn generation_stream(
 pub(super) async fn generation_status(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let plan_id = query.get("planId").map(String::as_str).unwrap_or("");
     if let Some(plan) = db::get_plan(&state.pool, plan_id).await? {
-        check_plan_access(&plan, user.as_ref())?;
+        check_plan_access(&plan, user.as_ref(), guest.as_deref())?;
     }
     Ok(Json(
         state.job(plan_id).unwrap_or_else(|| json!({ "status": "idle" })),
@@ -436,11 +439,12 @@ pub(super) async fn generation_status(
 pub(super) async fn list_features(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let plan_id = query.get("planId").map(String::as_str).unwrap_or("");
     if let Some(plan) = db::get_plan(&state.pool, plan_id).await? {
-        check_plan_access(&plan, user.as_ref())?;
+        check_plan_access(&plan, user.as_ref(), guest.as_deref())?;
     }
     let features = db::list_features(&state.pool, plan_id).await?;
     Ok(Json(json!({ "features": features })))
@@ -449,10 +453,11 @@ pub(super) async fn list_features(
 pub(super) async fn generate_features(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let byom = parse_byom(&body)?;
     sync_plan_model_meta(&state, &plan.id, &byom, false).await?;
 
@@ -500,11 +505,12 @@ pub(super) async fn generate_features(
 pub(super) async fn list_tasks(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let plan_id = query.get("planId").map(String::as_str).unwrap_or("");
     if let Some(plan) = db::get_plan(&state.pool, plan_id).await? {
-        check_plan_access(&plan, user.as_ref())?;
+        check_plan_access(&plan, user.as_ref(), guest.as_deref())?;
     }
     let tasks = db::list_tasks(&state.pool, plan_id).await?;
     Ok(Json(json!({ "tasks": tasks })))
@@ -513,10 +519,11 @@ pub(super) async fn list_tasks(
 pub(super) async fn generate_tasks(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let byom = parse_byom(&body)?;
     sync_plan_model_meta(&state, &plan.id, &byom, false).await?;
 
@@ -539,10 +546,11 @@ fn normalize_task_status(raw: &str) -> AppResult<&'static str> {
 pub(super) async fn bulk_status(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    require_plan_access(&state, plan_id, user.as_ref()).await?;
+    require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let status = normalize_task_status(body.get("status").and_then(Value::as_str).unwrap_or("todo"))?;
     let ids: Option<HashSet<String>> = body.get("ids").and_then(Value::as_array).map(|items| {
         items
@@ -566,6 +574,7 @@ pub(super) async fn bulk_status(
 pub(super) async fn task_status(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(task_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
@@ -586,7 +595,7 @@ pub(super) async fn task_status(
         None => false,
     };
     if !token_ok {
-        require_plan_access(&state, &existing.plan_id, user.as_ref()).await?;
+        require_plan_access(&state, &existing.plan_id, user.as_ref(), guest.as_deref()).await?;
     }
     let Some(task) = db::set_task_status(&state.pool, &task_id, status).await? else {
         return Err(AppError::not_found(

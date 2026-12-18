@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(err) = rag::ensure_global_corpus(&pool).await {
         tracing::warn!(error = %err, "failed to pre-seed global RAG playbooks");
     }
-    let state = AppState::new(pool, config.clone());
+    let state = AppState::new(pool, config.clone()).await?;
 
     let api = Router::new()
         .route("/health", get(health))

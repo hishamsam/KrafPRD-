@@ -23,6 +23,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 base64 = "0.22"
 argon2 = { version = "0.5", features = ["std"] }
 sha2 = "0.10"
+even-better-auth = "0.1.0"
+even-better-auth-axum = "0.1.0"
+even-better-auth-sqlx = { version = "0.1.0", features = ["sqlite"] }
+futures = "0.3"
 
 serde.workspace = true
 serde_json.workspace = true

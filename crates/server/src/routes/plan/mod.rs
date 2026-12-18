@@ -80,28 +80,59 @@ pub(crate) async fn require_plan_access(
     state: &AppState,
     plan_id: &str,
     user: Option<&crate::model::UserRow>,
+    guest_id: Option<&str>,
 ) -> AppResult<Plan> {
     let plan = require_plan(state, plan_id).await?;
-    check_plan_access(&plan, user)?;
+    check_plan_access(&plan, user, guest_id)?;
     Ok(plan)
 }
 
 pub(super) fn check_plan_access(
     plan: &Plan,
     user: Option<&crate::model::UserRow>,
+    guest_id: Option<&str>,
 ) -> AppResult<()> {
-    let Some(owner_id) = plan.user_id.as_deref() else {
-        return Ok(());
-    };
-    match user {
-        Some(u) if u.id == owner_id => Ok(()),
-        Some(_) => Err(AppError::new(
+    if let Some(owner_id) = plan.user_id.as_deref() {
+        return match user {
+            Some(u) if u.id == owner_id => Ok(()),
+            Some(_) => Err(AppError::new(
+                axum::http::StatusCode::FORBIDDEN,
+                "Anda tidak mempunyai akses kepada pelan ini. / You do not have access to this plan.",
+            )),
+            None => Err(AppError::unauthorized(
+                "Sila log masuk untuk mengakses pelan ini. / Please sign in to access this plan.",
+            )),
+        };
+    }
+
+    if let Some(owner_guest) = plan.guest_id.as_deref() {
+        if user.is_some() {
+            return Err(AppError::new(
+                axum::http::StatusCode::FORBIDDEN,
+                "Anda tidak mempunyai akses kepada pelan ini. / You do not have access to this plan.",
+            ));
+        }
+        return match guest_id {
+            Some(g) if g == owner_guest => Ok(()),
+            Some(_) => Err(AppError::new(
+                axum::http::StatusCode::FORBIDDEN,
+                "Anda tidak mempunyai akses kepada pelan ini. / You do not have access to this plan.",
+            )),
+            None => Err(AppError::unauthorized(
+                "Sila log masuk untuk mengakses pelan ini. / Please sign in to access this plan.",
+            )),
+        };
+    }
+
+    // Legacy plan with no owner at all: keep direct-link access for anonymous
+    // callers (ADR 0001), but never expose it to signed-in accounts or lists.
+    if user.is_none() {
+        Ok(())
+    } else {
+        Err(AppError::new(
             axum::http::StatusCode::FORBIDDEN,
             "Anda tidak mempunyai akses kepada pelan ini. / You do not have access to this plan.",
-        )),
-        None => Err(AppError::unauthorized(
-            "Sila log masuk untuk mengakses pelan ini. / Please sign in to access this plan.",
-        )),
+        ))
     }
 }
 

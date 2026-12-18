@@ -129,6 +129,13 @@ pub fn TopBar(
                         <span>{move || strings(lang.get()).nav_dashboard}</span>
                     </a>
 
+                    {move || store.user.get().is_some_and(|u| u.role == "admin").then(|| view! {
+                        <a class="btn ghost sm dashboard-link admin-link" href="/admin">
+                            <Icon name="settings" size=15/>
+                            <span>{move || strings(lang.get()).admin_title}</span>
+                        </a>
+                    })}
+
                     <span class="topbar-divider" aria-hidden="true"></span>
 
                     <div class="topbar-util-group">

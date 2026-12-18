@@ -9,7 +9,7 @@ use axum::Json;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::auth::OptionalAuthUser;
+use crate::auth::{GuestId, OptionalAuthUser};
 use crate::db::{self, PlanPatch};
 use crate::error::{AppError, AppResult};
 use crate::llm;
@@ -275,11 +275,12 @@ fn stream_with_keepalive(mut rx: mpsc::UnboundedReceiver<String>) -> Body {
 pub(super) async fn generate_prd(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
     let plan = require_plan(&state, plan_id).await?;
-    check_plan_access(&plan, user.as_ref())?;
+    check_plan_access(&plan, user.as_ref(), guest.as_deref())?;
     let byom = parse_byom(&body)?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
@@ -505,11 +506,12 @@ pub(super) async fn generate_prd(
 pub(super) async fn continue_prd(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
     let plan = require_plan(&state, plan_id).await?;
-    check_plan_access(&plan, user.as_ref())?;
+    check_plan_access(&plan, user.as_ref(), guest.as_deref())?;
     let byom = parse_byom(&body)?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
@@ -666,10 +668,11 @@ fn value_parts_to_text(content: Option<&Value>) -> String {
 pub(super) async fn chat_revise(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let byom = parse_byom(&body)?;
 
     let cfg = llm::resolve_llm_config(&byom, &state.config.llm, true);
@@ -815,10 +818,11 @@ pub(super) async fn chat_revise(
 pub(super) async fn revise(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let byom = parse_byom(&body)?;
     sync_plan_model_meta(&state, &plan.id, &byom, true).await?;
 
@@ -868,10 +872,11 @@ pub(super) async fn revise(
 pub(super) async fn save_document(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let plan_id = body.get("planId").and_then(Value::as_str).unwrap_or("");
-    let plan = require_plan_access(&state, plan_id, user.as_ref()).await?;
+    let plan = require_plan_access(&state, plan_id, user.as_ref(), guest.as_deref()).await?;
     let content = body.get("content").and_then(Value::as_str).unwrap_or("");
     let documents = db::save_document(&state.pool, plan_id, content).await?;
     if let Ok(attachments) = db::list_attachments(&state.pool, plan_id).await {
@@ -892,11 +897,12 @@ pub(super) async fn save_document(
 pub(super) async fn list_documents(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let plan_id = query.get("planId").map(String::as_str).unwrap_or("");
     if let Some(plan) = db::get_plan(&state.pool, plan_id).await? {
-        check_plan_access(&plan, user.as_ref())?;
+        check_plan_access(&plan, user.as_ref(), guest.as_deref())?;
     }
     let documents = db::list_documents(&state.pool, plan_id).await?;
     Ok(Json(json!({ "documents": documents })))
@@ -1010,7 +1016,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("krafprd-quota-route-{}", db::new_id()));
         let pool = db::init_pool(&dir).await.unwrap();
         let cfg = crate::config::Config::from_env();
-        let state = AppState::new(pool, cfg);
+        let state = AppState::new(pool, cfg).await.unwrap();
         let app = axum::Router::new()
             .nest(
                 "/api",
@@ -1206,7 +1212,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("krafprd-chat-test-{}", db::new_id()));
         let pool = db::init_pool(&dir).await.unwrap();
-        let state = AppState::new(pool, crate::config::Config::from_env());
+        let state = AppState::new(pool, crate::config::Config::from_env()).await.unwrap();
         let app = axum::Router::new()
             .nest(
                 "/api",

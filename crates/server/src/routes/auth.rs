@@ -1,21 +1,21 @@
-use axum::extract::{Query, State};
+use axum::extract::{OriginalUri, Query, Request, State};
+use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Redirect};
-use axum::routing::{get, post};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
-use chrono::Duration;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::auth::{
-    clear_oauth_state_cookie, clear_session_cookie, constant_time_eq, extract_oauth_state_cookie,
-    extract_session_cookie, generate_session_token, hash_password, hash_session_token,
-    normalize_email, set_oauth_state_cookie, set_session_cookie, validate_email, verify_password,
-    OptionalAuthUser, SESSION_TTL_DAYS,
+    api_error, better_auth_error, clear_guest_cookie, clear_oauth_state_cookie, constant_time_eq,
+    extract_guest_id, extract_oauth_state_cookie, generate_session_token, hash_password,
+    hash_session_token, normalize_email, set_oauth_state_cookie, validate_email, GuestId,
+    OptionalAuthUser,
 };
 use crate::db;
 use crate::error::{AppError, AppResult};
-use crate::model::PublicUser;
+use crate::model::{PublicUser, UserRow};
 use crate::routes::AppState;
 
 const MIN_PASSWORD_LEN: usize = 8;
@@ -30,26 +30,26 @@ pub fn router() -> Router<AppState> {
         .route("/auth/google/callback", get(google_callback))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
+        // Better Auth standard protocol endpoints, e.g. /api/auth/sign-up/email,
+        // /api/auth/sign-in/email, /api/auth/get-session, /api/auth/admin/set-role.
+        .route("/auth/{*path}", any(better_auth_handler))
+}
+
+async fn better_auth_handler(
+    State(state): State<AppState>,
+    OriginalUri(uri): OriginalUri,
+    req: Request,
+) -> Response {
+    let (mut parts, body) = req.into_parts();
+    parts.uri = uri;
+    let req = Request::from_parts(parts, body);
+    even_better_auth_axum::handle(state.auth.clone(), req).await
 }
 
 #[derive(Debug, Deserialize)]
 struct AuthCredentials {
     email: String,
     password: String,
-}
-
-async fn issue_session(
-    state: &AppState,
-    user_id: &str,
-    headers: &mut HeaderMap,
-) -> AppResult<()> {
-    let token = generate_session_token();
-    let token_hash = hash_session_token(&token);
-    let expires_at = (chrono::Utc::now() + Duration::days(SESSION_TTL_DAYS))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    db::create_session(&state.pool, &token_hash, user_id, &expires_at).await?;
-    set_session_cookie(headers, &token, &state.config.billing.origin);
-    Ok(())
 }
 
 fn password_auth_disabled_err() -> AppError {
@@ -60,8 +60,72 @@ fn password_auth_disabled_err() -> AppError {
     .with_code("PASSWORD_AUTH_DISABLED")
 }
 
+async fn call_auth(
+    state: &AppState,
+    endpoint: &str,
+    headers: HeaderMap,
+    body: Value,
+) -> AppResult<even_better_auth::ApiResponse> {
+    state
+        .auth
+        .api(
+            even_better_auth::ApiCall::new(endpoint)
+                .headers(headers)
+                .body(body),
+        )
+        .await
+        .map_err(api_error)
+}
+
+fn copy_set_cookies(resp: &even_better_auth::ApiResponse, headers: &mut HeaderMap) {
+    for value in resp.headers.get_all(SET_COOKIE) {
+        headers.append(SET_COOKIE, value.clone());
+    }
+}
+
+fn role_of(value: &Value) -> String {
+    let role = value
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("user");
+    if role.split(',').any(|r| r.trim().eq_ignore_ascii_case("admin")) {
+        "admin".into()
+    } else {
+        "user".into()
+    }
+}
+
+async fn sync_auth_user(state: &AppState, payload: &Value) -> AppResult<UserRow> {
+    let user_val = payload
+        .get("user")
+        .ok_or_else(|| AppError::internal("Better Auth response missing user"))?;
+    let id = user_val
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::internal("Better Auth response missing user id"))?;
+    let email = normalize_email(user_val.get("email").and_then(Value::as_str).unwrap_or(""));
+    let mut role = role_of(user_val);
+    if state.config.is_admin_email(&email) {
+        role = "admin".into();
+        if user_val.get("role").and_then(Value::as_str) != Some("admin") {
+            let mut data = even_better_auth::db::Record::new();
+            data.insert("role".into(), json!("admin"));
+            state
+                .auth
+                .context()
+                .internal_adapter
+                .update_user(id, data)
+                .await
+                .map_err(better_auth_error)?;
+        }
+    }
+    let user = db::upsert_user_profile(&state.pool, id, &email, &role).await?;
+    Ok(user)
+}
+
 async fn register(
     State(state): State<AppState>,
+    req_headers: HeaderMap,
     Json(body): Json<AuthCredentials>,
 ) -> AppResult<impl IntoResponse> {
     if !state.config.password_auth_enabled {
@@ -78,7 +142,6 @@ async fn register(
             "Kata laluan mestilah sekurang-kurangnya 8 aksara. / Password must be at least 8 characters.",
         ));
     }
-
     if db::find_user_by_email(&state.pool, &email).await?.is_some() {
         return Err(AppError::new(
             StatusCode::CONFLICT,
@@ -87,17 +150,24 @@ async fn register(
         .with_code("EMAIL_EXISTS"));
     }
 
-    let password_hash = hash_password(&body.password)?;
-    let role = if state.config.is_admin_email(&email) {
-        "admin"
-    } else {
-        "user"
-    };
-    let user = db::create_user(&state.pool, &email, &password_hash, role).await?;
+    let name = email.split('@').next().unwrap_or("User").to_string();
+    let resp = call_auth(
+        &state,
+        "signUpEmail",
+        req_headers.clone(),
+        json!({ "email": email, "password": body.password, "name": name }),
+    )
+    .await?;
+    let user = sync_auth_user(&state, &resp.json()).await?;
+    if let Some(guest_id) = extract_guest_id(&req_headers) {
+        db::claim_guest_plans(&state.pool, &user.id, &guest_id).await?;
+    }
 
     let mut headers = HeaderMap::new();
-    issue_session(&state, &user.id, &mut headers).await?;
-
+    copy_set_cookies(&resp, &mut headers);
+    if extract_guest_id(&req_headers).is_some() {
+        clear_guest_cookie(&mut headers, &state.config.billing.origin);
+    }
     Ok((
         StatusCode::CREATED,
         headers,
@@ -107,35 +177,30 @@ async fn register(
 
 async fn login(
     State(state): State<AppState>,
+    req_headers: HeaderMap,
     Json(body): Json<AuthCredentials>,
 ) -> AppResult<impl IntoResponse> {
     if !state.config.password_auth_enabled {
         return Err(password_auth_disabled_err());
     }
     let email = normalize_email(&body.email);
-    let mut user = match db::find_user_by_email(&state.pool, &email).await? {
-        Some(u) => u,
-        None => {
-            return Err(AppError::unauthorized(
-                "E-mel atau kata laluan tidak sah. / Invalid email or password.",
-            ));
-        }
-    };
-
-    if !verify_password(&body.password, &user.password_hash) {
-        return Err(AppError::unauthorized(
-            "E-mel atau kata laluan tidak sah. / Invalid email or password.",
-        ));
-    }
-
-    if state.config.is_admin_email(&user.email) && user.role != "admin" {
-        db::update_user_role(&state.pool, &user.id, "admin").await?;
-        user.role = "admin".to_string();
+    let resp = call_auth(
+        &state,
+        "signInEmail",
+        req_headers.clone(),
+        json!({ "email": email, "password": body.password }),
+    )
+    .await?;
+    let user = sync_auth_user(&state, &resp.json()).await?;
+    if let Some(guest_id) = extract_guest_id(&req_headers) {
+        db::claim_guest_plans(&state.pool, &user.id, &guest_id).await?;
     }
 
     let mut headers = HeaderMap::new();
-    issue_session(&state, &user.id, &mut headers).await?;
-
+    copy_set_cookies(&resp, &mut headers);
+    if extract_guest_id(&req_headers).is_some() {
+        clear_guest_cookie(&mut headers, &state.config.billing.origin);
+    }
     Ok((
         StatusCode::OK,
         headers,
@@ -167,40 +232,15 @@ async fn forgot_password(
             "Alamat e-mel tidak sah. / Invalid email address.",
         ));
     }
-
-    if let Some(user) = db::find_user_by_email(&state.pool, &email).await? {
-        let token = generate_session_token();
-        let token_hash = hash_session_token(&token);
-        let expires_at = (chrono::Utc::now() + Duration::minutes(30))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        db::create_password_reset_token(&state.pool, &token_hash, &user.id, &expires_at).await?;
-
-        let reset_url = format!("{}/?reset_token={token}", state.config.billing.origin);
-        tracing::info!(
-            email = %user.email,
-            "Password reset requested"
-        );
-
-        if !state.config.resend_api_key.is_empty() {
-            let res = state
-                .http
-                .post("https://api.resend.com/emails")
-                .bearer_auth(&state.config.resend_api_key)
-                .json(&json!({
-                    "from": state.config.resend_from,
-                    "to": [user.email],
-                    "subject": "KrafPRD — Tetapan Semula Kata Laluan / Password Reset",
-                    "text": format!(
-                        "Klik pautan ini untuk menetapkan semula kata laluan anda (sah selama 30 minit):\n{reset_url}\n\nClick this link to reset your password (valid for 30 minutes):\n{reset_url}"
-                    ),
-                }))
-                .send()
-                .await;
-            if let Err(e) = res {
-                tracing::warn!("Failed to send password reset email via Resend: {e}");
-            }
-        }
-    }
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", "application/json".parse().unwrap());
+    call_auth(
+        &state,
+        "requestPasswordReset",
+        headers,
+        json!({ "email": email, "redirectTo": "/" }),
+    )
+    .await?;
 
     Ok((
         StatusCode::OK,
@@ -230,32 +270,74 @@ async fn reset_password(
         ));
     }
 
-    let token_hash = hash_session_token(token);
-    let Some(user_id) =
-        db::find_valid_password_reset_user(&state.pool, &token_hash, &db::now_iso()).await?
-    else {
-        return Err(AppError::bad_request(
-            "Token tetapan semula tidak sah atau telah tamat tempoh. / Invalid or expired reset token.",
-        )
-        .with_code("INVALID_RESET_TOKEN"));
-    };
-
-    let new_hash = hash_password(&body.new_password)?;
-    if !db::consume_password_reset_and_update_password(
-        &state.pool,
-        &token_hash,
-        &user_id,
-        &new_hash,
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", "application/json".parse().unwrap());
+    let ba_result = call_auth(
+        &state,
+        "resetPassword",
+        headers,
+        json!({ "token": token, "newPassword": body.new_password }),
     )
-    .await?
-    {
-        return Err(AppError::bad_request(
-            "Token tetapan semula tidak sah atau telah tamat tempoh. / Invalid or expired reset token.",
-        )
-        .with_code("INVALID_RESET_TOKEN"));
+    .await;
+    if ba_result.is_ok() {
+        return Ok((StatusCode::OK, Json(json!({ "ok": true }))));
     }
 
-    Ok((StatusCode::OK, Json(json!({ "ok": true }))))
+    // Legacy compatibility: tokens from the previous password_reset_tokens table.
+    let token_hash = hash_session_token(token);
+    if let Some(user_id) =
+        db::find_valid_password_reset_user(&state.pool, &token_hash, &db::now_iso()).await?
+    {
+        let new_hash = hash_password(&body.new_password)?;
+        if db::consume_password_reset_and_update_password(
+            &state.pool,
+            &token_hash,
+            &user_id,
+            &new_hash,
+        )
+        .await?
+        {
+            let adapter = &state.auth.context().internal_adapter;
+            if adapter
+                .find_credential_account(&user_id)
+                .await
+                .map_err(better_auth_error)?
+                .is_some()
+            {
+                adapter
+                    .update_password(&user_id, &new_hash)
+                    .await
+                    .map_err(better_auth_error)?;
+            } else if adapter
+                .find_user_by_id(&user_id)
+                .await
+                .map_err(better_auth_error)?
+                .is_some()
+            {
+                let mut account = even_better_auth::db::Record::new();
+                account.insert("userId".into(), json!(user_id));
+                account.insert("providerId".into(), json!("credential"));
+                account.insert("accountId".into(), json!(user_id));
+                account.insert("password".into(), json!(new_hash));
+                adapter
+                    .create_account(account)
+                    .await
+                    .map_err(better_auth_error)?;
+            }
+            adapter
+                .delete_user_sessions(&user_id)
+                .await
+                .map_err(better_auth_error)?;
+            return Ok((StatusCode::OK, Json(json!({ "ok": true }))));
+        }
+    }
+
+    Err(ba_result.err().unwrap_or_else(|| {
+        AppError::bad_request(
+            "Token tetapan semula tidak sah atau telah tamat tempoh. / Invalid or expired reset token.",
+        )
+        .with_code("INVALID_RESET_TOKEN")
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -410,30 +492,92 @@ async fn google_callback(
         return Ok(redirect_auth_error(headers, "invalid_email").into_response());
     }
 
-    let user = match db::find_user_by_email(&state.pool, &email).await? {
-        Some(mut existing) => {
-            if existing.password_hash != "!oauth:google" {
-                // Prevent pre-account-takeover via unverified password registration.
-                db::update_user_password_hash(&state.pool, &existing.id, "!oauth:google").await?;
-                existing.password_hash = "!oauth:google".to_string();
-            }
-            if state.config.is_admin_email(&existing.email) && existing.role != "admin" {
-                db::update_user_role(&state.pool, &existing.id, "admin").await?;
-                existing.role = "admin".to_string();
-            }
-            existing
-        }
+    let adapter = &state.auth.context().internal_adapter;
+    let mut ba_user = match adapter
+        .find_user_by_email(&email)
+        .await
+        .map_err(better_auth_error)?
+    {
+        Some(existing) => existing,
         None => {
             let role = if state.config.is_admin_email(&email) {
                 "admin"
             } else {
                 "user"
             };
-            db::create_user(&state.pool, &email, "!oauth:google", role).await?
+            let mut data = even_better_auth::db::Record::new();
+            data.insert(
+                "name".into(),
+                json!(email.split('@').next().unwrap_or("User")),
+            );
+            data.insert("email".into(), json!(email));
+            data.insert("emailVerified".into(), json!(true));
+            data.insert("role".into(), json!(role));
+            adapter
+                .create_user(data, &even_better_auth::UserSource::method("google"))
+                .await
+                .map_err(better_auth_error)?
         }
     };
+    if state.config.is_admin_email(&email)
+        && ba_user.extra.get("role").and_then(Value::as_str) != Some("admin")
+    {
+        let mut data = even_better_auth::db::Record::new();
+        data.insert("role".into(), json!("admin"));
+        if let Some(updated) = adapter
+            .update_user(&ba_user.id, data)
+            .await
+            .map_err(better_auth_error)?
+        {
+            ba_user = updated;
+        }
+    }
+    if adapter
+        .find_account_by_key("google", &email)
+        .await
+        .map_err(better_auth_error)?
+        .is_none()
+    {
+        let mut account = even_better_auth::db::Record::new();
+        account.insert("userId".into(), json!(ba_user.id));
+        account.insert("providerId".into(), json!("google"));
+        account.insert("accountId".into(), json!(email));
+        let _ = adapter.create_account(account).await;
+    }
+    let role = if state.config.is_admin_email(&email) {
+        "admin"
+    } else {
+        ba_user
+            .extra
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("user")
+    };
+    let role = if role.contains("admin") { "admin" } else { "user" };
+    let _app_user = db::upsert_user_profile(&state.pool, &ba_user.id, &email, role).await?;
 
-    issue_session(&state, &user.id, &mut headers).await?;
+    if let Some(guest_id) = extract_guest_id(&req_headers) {
+        db::claim_guest_plans(&state.pool, &ba_user.id, &guest_id).await?;
+        clear_guest_cookie(&mut headers, &state.config.billing.origin);
+    }
+
+    let session = adapter
+        .create_session(&ba_user.id, false, None)
+        .await
+        .map_err(better_auth_error)?;
+    let auth_ctx = state.auth.context();
+    let cookie = &auth_ctx.cookies.session_token;
+    let signed = format!(
+        "{}.{}",
+        session.token,
+        even_better_auth::crypto::make_signature(&session.token, &auth_ctx.secret)
+    );
+    let encoded = even_better_auth::utils::url::encode_uri_component(&signed);
+    let serialized =
+        even_better_auth::cookies::serialize_cookie(&cookie.name, &encoded, &cookie.attributes);
+    if let Ok(value) = serialized.parse() {
+        headers.append(SET_COOKIE, value);
+    }
     Ok((headers, Redirect::temporary("/")).into_response())
 }
 
@@ -441,40 +585,46 @@ async fn logout(
     State(state): State<AppState>,
     req_headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
-    if let Some(token) = extract_session_cookie(&req_headers) {
-        let token_hash = hash_session_token(&token);
-        db::delete_session(&state.pool, &token_hash).await?;
-    }
+    let resp = call_auth(&state, "signOut", req_headers, json!({})).await?;
     let mut headers = HeaderMap::new();
-    clear_session_cookie(&mut headers, &state.config.billing.origin);
+    copy_set_cookies(&resp, &mut headers);
     Ok((StatusCode::OK, headers, Json(json!({ "ok": true }))))
 }
 
 async fn me(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
-) -> Json<serde_json::Value> {
+    GuestId(guest): GuestId,
+) -> (HeaderMap, Json<serde_json::Value>) {
     let google_oauth_enabled = state.config.google.enabled();
     let self_hosted = state.config.is_self_hosted();
-    match user {
-        Some(u) => Json(json!({
-            "authenticated": true,
-            "google_oauth_enabled": google_oauth_enabled,
-            "self_hosted": self_hosted,
-            "user": PublicUser::from(u),
-        })),
+    let mut headers = HeaderMap::new();
+    let body = match user {
+        Some(u) => {
+            if guest.is_some() {
+                clear_guest_cookie(&mut headers, &state.config.billing.origin);
+            }
+            Json(json!({
+                "authenticated": true,
+                "google_oauth_enabled": google_oauth_enabled,
+                "self_hosted": self_hosted,
+                "user": PublicUser::from(u),
+            }))
+        }
         None => Json(json!({
             "authenticated": false,
             "google_oauth_enabled": google_oauth_enabled,
             "self_hosted": self_hosted,
             "user": serde_json::Value::Null,
         })),
-    }
+    };
+    (headers, body)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
     use axum::body::{to_bytes, Body};
     use axum::http::header::{COOKIE, SET_COOKIE};
     use axum::http::Request;
@@ -484,7 +634,7 @@ mod tests {
     async fn test_state() -> (AppState, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("krafprd-auth-test-{}", db::new_id()));
         let pool = db::init_pool(&dir).await.unwrap();
-        let state = AppState::new(pool, crate::config::Config::from_env());
+        let state = AppState::new(pool, crate::config::Config::from_env()).await.unwrap();
         (state, dir)
     }
 
@@ -495,6 +645,129 @@ mod tests {
             .unwrap_or("")
             .trim()
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn better_auth_protocol_admin_plugin_enforces_admin_and_user_roles() {
+        let dir = std::env::temp_dir().join(format!("krafprd-ba-protocol-{}", db::new_id()));
+        let pool = db::init_pool(&dir).await.unwrap();
+        let mut cfg = crate::config::Config::from_env();
+        cfg.admin_emails = vec!["boss@example.com".into()];
+        let state = AppState::new(pool, cfg).await.unwrap();
+        let app = Router::new().nest("/api", router()).with_state(state.clone());
+
+        let signup = |email: &'static str| {
+            let app = app.clone();
+            async move {
+                let resp = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/auth/sign-up/email")
+                            .header("content-type", "application/json")
+                            .body(Body::from(
+                                json!({ "email": email, "password": "password123", "name": email })
+                                    .to_string(),
+                            ))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let cookie = resp
+                    .headers()
+                    .get_all(SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .map(cookie_pair)
+                    .find(|c| c.starts_with(&format!("{}=", crate::auth::SESSION_COOKIE_NAME)))
+                    .expect("session cookie");
+                let body: Value =
+                    serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap())
+                        .unwrap();
+                (cookie, body)
+            }
+        };
+
+        let (boss_cookie, boss_body) = signup("boss@example.com").await;
+        assert_eq!(boss_body["user"]["role"], "admin");
+        let (user_cookie, user_body) = signup("member@example.com").await;
+        assert_eq!(user_body["user"]["role"], "user");
+        let user_id = user_body["user"]["id"].as_str().unwrap().to_string();
+
+        // Standard Better Auth session endpoint sees the same role.
+        let session_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/get-session")
+                    .header(COOKIE, &user_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(session_resp.status(), StatusCode::OK);
+        let session_body: Value =
+            serde_json::from_slice(&to_bytes(session_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(session_body["user"]["role"], "user");
+
+        // A normal user cannot call Better Auth admin plugin endpoints.
+        let denied = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/admin/set-role")
+                    .header("content-type", "application/json")
+                    .header("origin", "http://localhost:8787")
+                    .header(COOKIE, &user_cookie)
+                    .body(Body::from(
+                        json!({ "userId": user_id, "role": "admin" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+        // Admin promotes user through the Better Auth admin plugin.
+        let promoted = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/admin/set-role")
+                    .header("content-type", "application/json")
+                    .header("origin", "http://localhost:8787")
+                    .header(COOKIE, &boss_cookie)
+                    .body(Body::from(
+                        json!({ "userId": user_id, "role": "admin" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(promoted.status(), StatusCode::OK);
+
+        let me_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/me")
+                    .header(COOKIE, &user_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let me_body: Value =
+            serde_json::from_slice(&to_bytes(me_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(me_body["user"]["role"], "admin");
+
+        state.pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -705,7 +978,7 @@ mod tests {
         let pool = db::init_pool(&dir).await.unwrap();
         let mut cfg = crate::config::Config::from_env();
         cfg.password_auth_enabled = false;
-        let state = AppState::new(pool, cfg);
+        let state = AppState::new(pool, cfg).await.unwrap();
         let app = router().with_state(state.clone());
 
         for uri in ["/auth/register", "/auth/login"] {
@@ -766,7 +1039,7 @@ mod tests {
         cfg.google.token_url = format!("http://{mock_addr}/token");
         cfg.google.userinfo_url = format!("http://{mock_addr}/userinfo");
 
-        let state = AppState::new(pool, cfg);
+        let state = AppState::new(pool, cfg).await.unwrap();
         let app = router().with_state(state.clone());
 
         // 1. Start Google OAuth -> sets state cookie and redirects to Google.

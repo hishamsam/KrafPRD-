@@ -60,12 +60,16 @@ async fn ensure_plan_columns(pool: &SqlitePool) -> AppResult<()> {
         ("model_provider", "ALTER TABLE plans ADD COLUMN model_provider TEXT"),
         ("model_name", "ALTER TABLE plans ADD COLUMN model_name TEXT"),
         ("user_id", "ALTER TABLE plans ADD COLUMN user_id TEXT"),
+        ("guest_id", "ALTER TABLE plans ADD COLUMN guest_id TEXT"),
     ] {
         if !existing.iter().any(|c| c == column) {
             sqlx::query(ddl).execute(pool).await?;
         }
     }
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_plans_user ON plans(user_id)")
+        .execute(pool)
+        .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_plans_guest ON plans(guest_id)")
         .execute(pool)
         .await?;
     Ok(())
@@ -75,7 +79,7 @@ async fn ensure_plan_columns(pool: &SqlitePool) -> AppResult<()> {
 
 const SELECT_PLAN_BY_ID: &str = "SELECT id, idea, language, title, step, status, tech_stack, extras, \
      question_answers, experience, budget, plan_type, prd_addon_reserved, paywall_seen, \
-     roadmap, model_provider, model_name, user_id, created_at, updated_at FROM plans WHERE id = ?";
+     roadmap, model_provider, model_name, user_id, guest_id, created_at, updated_at FROM plans WHERE id = ?";
 
 #[cfg(test)]
 pub async fn create_plan(
@@ -88,6 +92,7 @@ pub async fn create_plan(
     create_plan_for_user(pool, idea, language, model_provider, model_name, None).await
 }
 
+#[cfg(test)]
 pub async fn create_plan_for_user(
     pool: &SqlitePool,
     idea: &str,
@@ -96,6 +101,29 @@ pub async fn create_plan_for_user(
     model_name: Option<&str>,
     user_id: Option<&str>,
 ) -> AppResult<Plan> {
+    create_plan_for_owner(
+        pool,
+        idea,
+        language,
+        model_provider,
+        model_name,
+        user_id,
+        None,
+    )
+    .await
+}
+
+/// Creates a plan owned either by a signed-in user or by an anonymous
+/// browser's guest token hash (never both).
+pub async fn create_plan_for_owner(
+    pool: &SqlitePool,
+    idea: &str,
+    language: &str,
+    model_provider: Option<&str>,
+    model_name: Option<&str>,
+    user_id: Option<&str>,
+    guest_id: Option<&str>,
+) -> AppResult<Plan> {
     let id = new_id();
     let ts = now_iso();
     let language = if language == "en" { "en" } else { "ms" };
@@ -103,8 +131,8 @@ pub async fn create_plan_for_user(
     let tech = serde_json::to_string(&TechStack::default()).unwrap_or_else(|_| "{}".into());
 
     sqlx::query(
-        "INSERT INTO plans (id, idea, language, step, status, tech_stack, model_provider, model_name, user_id, created_at, updated_at)
-         VALUES (?, ?, ?, 1, 'draft', ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO plans (id, idea, language, step, status, tech_stack, model_provider, model_name, user_id, guest_id, created_at, updated_at)
+         VALUES (?, ?, ?, 1, 'draft', ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&idea)
@@ -113,6 +141,7 @@ pub async fn create_plan_for_user(
     .bind(model_provider)
     .bind(model_name)
     .bind(user_id)
+    .bind(guest_id)
     .bind(&ts)
     .bind(&ts)
     .execute(pool)
@@ -131,50 +160,82 @@ pub async fn get_plan(pool: &SqlitePool, id: &str) -> AppResult<Option<Plan>> {
     Ok(row.map(PlanRow::into_plan))
 }
 
-/// Lists plans visible to the caller: owned by `user_id` plus legacy unowned
-/// plans (`user_id IS NULL`), or only unowned plans when unauthenticated.
+/// Lists plans visible to the caller: owned by `user_id` when signed in, or
+/// owned by the anonymous browser's `guest_id` hash. Orphaned legacy rows are
+/// never listed to anyone.
 pub async fn list_plans_for_user(
     pool: &SqlitePool,
     user_id: Option<&str>,
+    guest_id: Option<&str>,
 ) -> AppResult<Vec<Plan>> {
-    let rows = match user_id {
-        Some(uid) => {
+    let rows = match (user_id, guest_id) {
+        (Some(uid), _) => {
             sqlx::query_as::<_, PlanRow>(
                 "SELECT id, idea, language, title, step, status, tech_stack, extras, \
                  question_answers, experience, budget, plan_type, prd_addon_reserved, paywall_seen, \
-                 roadmap, model_provider, model_name, user_id, created_at, updated_at \
-                 FROM plans WHERE user_id = ? OR user_id IS NULL ORDER BY updated_at DESC",
+                 roadmap, model_provider, model_name, user_id, guest_id, created_at, updated_at \
+                 FROM plans WHERE user_id = ? ORDER BY updated_at DESC",
             )
             .bind(uid)
             .fetch_all(pool)
             .await?
         }
-        None => {
+        (None, Some(gid)) => {
             sqlx::query_as::<_, PlanRow>(
                 "SELECT id, idea, language, title, step, status, tech_stack, extras, \
                  question_answers, experience, budget, plan_type, prd_addon_reserved, paywall_seen, \
-                 roadmap, model_provider, model_name, user_id, created_at, updated_at \
-                 FROM plans WHERE user_id IS NULL ORDER BY updated_at DESC",
+                 roadmap, model_provider, model_name, user_id, guest_id, created_at, updated_at \
+                 FROM plans WHERE user_id IS NULL AND guest_id = ? ORDER BY updated_at DESC",
             )
+            .bind(gid)
             .fetch_all(pool)
             .await?
         }
+        (None, None) => return Ok(Vec::new()),
     };
     Ok(rows.into_iter().map(PlanRow::into_plan).collect())
 }
 
+/// Claims a plan for `user_id`. Guest-owned plans require the matching guest
+/// token hash; legacy unowned plans (`guest_id IS NULL`) remain claimable.
 pub async fn claim_plan(
     pool: &SqlitePool,
     plan_id: &str,
     user_id: &str,
+    guest_id: Option<&str>,
 ) -> AppResult<Option<Plan>> {
-    sqlx::query("UPDATE plans SET user_id = ?, updated_at = ? WHERE id = ? AND user_id IS NULL")
-        .bind(user_id)
-        .bind(now_iso())
-        .bind(plan_id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE plans SET user_id = ?, guest_id = NULL, updated_at = ?
+         WHERE id = ? AND user_id IS NULL
+           AND ((? IS NULL AND guest_id IS NULL) OR guest_id = ?)",
+    )
+    .bind(user_id)
+    .bind(now_iso())
+    .bind(plan_id)
+    .bind(guest_id)
+    .bind(guest_id)
+    .execute(pool)
+    .await?;
     get_plan(pool, plan_id).await
+}
+
+/// Moves all anonymous plans created by this browser into the account on
+/// sign-in so they stop being tied to a guest cookie.
+pub async fn claim_guest_plans(
+    pool: &SqlitePool,
+    user_id: &str,
+    guest_id: &str,
+) -> AppResult<u64> {
+    let res = sqlx::query(
+        "UPDATE plans SET user_id = ?, guest_id = NULL, updated_at = ?
+         WHERE user_id IS NULL AND guest_id = ?",
+    )
+    .bind(user_id)
+    .bind(now_iso())
+    .bind(guest_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
 }
 
 /// Sparse patch, mirroring the legacy `PATCH /api/plan/:id` semantics.
@@ -1107,6 +1168,32 @@ pub async fn set_web_rag_signature(
 
 /* ----------------------------- users & sessions -------------------------- */
 
+/// Creates or refreshes the application profile row for a Better Auth user id.
+pub async fn upsert_user_profile(
+    pool: &SqlitePool,
+    id: &str,
+    email: &str,
+    role: &str,
+) -> AppResult<UserRow> {
+    let ts = now_iso();
+    sqlx::query(
+        "INSERT INTO users (id, email, password_hash, role, created_at, updated_at)
+         VALUES (?, ?, '!better-auth', ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET email = excluded.email, role = excluded.role, updated_at = excluded.updated_at",
+    )
+    .bind(id)
+    .bind(email)
+    .bind(role)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    find_user_by_id(pool, id)
+        .await?
+        .ok_or_else(|| AppError::internal("User disappeared after profile sync"))
+}
+
+#[cfg(test)]
 pub async fn create_user(
     pool: &SqlitePool,
     email: &str,
@@ -1163,49 +1250,7 @@ pub async fn find_user_by_id(pool: &SqlitePool, id: &str) -> AppResult<Option<Us
     Ok(row)
 }
 
-pub async fn create_session(
-    pool: &SqlitePool,
-    token_hash: &str,
-    user_id: &str,
-    expires_at: &str,
-) -> AppResult<()> {
-    sqlx::query(
-        "INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-    )
-    .bind(token_hash)
-    .bind(user_id)
-    .bind(expires_at)
-    .bind(now_iso())
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-pub async fn find_session_user(
-    pool: &SqlitePool,
-    token_hash: &str,
-    now_iso_str: &str,
-) -> AppResult<Option<UserRow>> {
-    let row = sqlx::query_as::<_, UserRow>(concat!(
-        "SELECT ",
-        select_user_cols!(),
-        " FROM users WHERE id = (SELECT user_id FROM sessions WHERE id = ? AND expires_at > ?)"
-    ))
-    .bind(token_hash)
-    .bind(now_iso_str)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row)
-}
-
-pub async fn delete_session(pool: &SqlitePool, token_hash: &str) -> AppResult<()> {
-    sqlx::query("DELETE FROM sessions WHERE id = ?")
-        .bind(token_hash)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
+#[cfg(test)]
 pub async fn create_password_reset_token(
     pool: &SqlitePool,
     token_hash: &str,
@@ -1273,20 +1318,6 @@ pub async fn consume_password_reset_and_update_password(
     Ok(true)
 }
 
-pub async fn update_user_password_hash(
-    pool: &SqlitePool,
-    user_id: &str,
-    password_hash: &str,
-) -> AppResult<()> {
-    let ts = now_iso();
-    sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
-        .bind(password_hash)
-        .bind(&ts)
-        .bind(user_id)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
 
 pub const DEFAULT_FREE_PRD_LIMIT: i64 = 2;
 
@@ -1722,22 +1753,45 @@ fn extract_stack_tags(tech_json: &str) -> Vec<String> {
 pub async fn list_workspace_plan_summaries(
     pool: &SqlitePool,
     user_id: Option<&str>,
+    guest_id: Option<&str>,
 ) -> AppResult<Vec<crate::model::UserPlanSummary>> {
-    let rows = sqlx::query(
-        "SELECT p.id, p.title, p.idea, p.language, p.status, p.step,
-                p.tech_stack, p.model_provider, p.model_name, p.created_at, p.updated_at,
-                (SELECT COUNT(*) FROM documents d WHERE d.plan_id = p.id) AS document_count,
-                (SELECT MAX(d.version) FROM documents d WHERE d.plan_id = p.id) AS latest_version,
-                (SELECT COUNT(*) FROM features f WHERE f.plan_id = p.id AND f.parent_id IS NULL) AS feature_count,
-                (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id) AS task_count,
-                (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id AND t.status = 'done') AS done_task_count
-         FROM plans p
-         WHERE (?1 IS NOT NULL AND p.user_id = ?1) OR p.user_id IS NULL
-         ORDER BY p.updated_at DESC",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
+    let rows = match (user_id, guest_id) {
+        (Some(uid), _) => {
+            sqlx::query(
+                "SELECT p.id, p.title, p.idea, p.language, p.status, p.step,
+                        p.tech_stack, p.model_provider, p.model_name, p.created_at, p.updated_at,
+                        (SELECT COUNT(*) FROM documents d WHERE d.plan_id = p.id) AS document_count,
+                        (SELECT MAX(d.version) FROM documents d WHERE d.plan_id = p.id) AS latest_version,
+                        (SELECT COUNT(*) FROM features f WHERE f.plan_id = p.id AND f.parent_id IS NULL) AS feature_count,
+                        (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id) AS task_count,
+                        (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id AND t.status = 'done') AS done_task_count
+                 FROM plans p
+                 WHERE p.user_id = ?1
+                 ORDER BY p.updated_at DESC",
+            )
+            .bind(uid)
+            .fetch_all(pool)
+            .await?
+        }
+        (None, Some(gid)) => {
+            sqlx::query(
+                "SELECT p.id, p.title, p.idea, p.language, p.status, p.step,
+                        p.tech_stack, p.model_provider, p.model_name, p.created_at, p.updated_at,
+                        (SELECT COUNT(*) FROM documents d WHERE d.plan_id = p.id) AS document_count,
+                        (SELECT MAX(d.version) FROM documents d WHERE d.plan_id = p.id) AS latest_version,
+                        (SELECT COUNT(*) FROM features f WHERE f.plan_id = p.id AND f.parent_id IS NULL) AS feature_count,
+                        (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id) AS task_count,
+                        (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id AND t.status = 'done') AS done_task_count
+                 FROM plans p
+                 WHERE p.user_id IS NULL AND p.guest_id = ?1
+                 ORDER BY p.updated_at DESC",
+            )
+            .bind(gid)
+            .fetch_all(pool)
+            .await?
+        }
+        (None, None) => Vec::new(),
+    };
 
     Ok(rows
         .into_iter()

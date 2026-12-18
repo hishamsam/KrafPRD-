@@ -87,6 +87,7 @@ Environment variables (all optional — see [.env.example](./.env.example)):
 | `OPENAI_MODEL` | preset default | Fallback primary model |
 | `OPENAI_PRD_MODEL` | `OPENAI_MODEL` | Fallback PRD writer model |
 | `ALLOW_PASSWORD_AUTH` | `true` | Enables email/password auth alongside Google OAuth |
+| `BETTER_AUTH_SECRET` | dev fallback | Signing secret for the Better Auth Rust engine (set a 32+ char secret in production) |
 | `GOOGLE_CLIENT_ID` / `_SECRET` | empty | Optional Google OAuth 2.0 login |
 | `ADMIN_EMAILS` | empty | Comma-separated emails auto-elevated to `admin` role |
 | `ADMIN_KEY` | empty | Enables `X-Admin-Key`-guarded endpoints; empty = disabled |
@@ -133,6 +134,7 @@ KrafPRD is 100% open source (MIT) with zero feature paywalls or quotas:
 
 - Unlimited PRD generation, PDF export, and **Full Agent Execution Handoff** (`GET /api/plan/{id}/agent-handoff`) are unlocked out of the box for anonymous and signed-in users alike.
 - You can use KrafPRD immediately without creating an account, or optionally register local accounts (or enable Google OAuth) to organize saved plans per user and manage workspace roles in `/dashboard` and `/admin`.
+- Authentication and role-based access control use the Better Auth protocol (Rust port) with two roles: `admin` (administration: analytics, user management, role changes) and `user` (own plans and workspace). Standard endpoints are mounted under `/api/auth/*` (for example `/api/auth/sign-up/email`, `/api/auth/sign-in/email`, `/api/auth/get-session`, `/api/auth/admin/set-role`).
 
 ## BYOM
 

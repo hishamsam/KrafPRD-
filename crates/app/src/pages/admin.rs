@@ -10,10 +10,19 @@ use crate::types::{AdminAnalytics, AdminUserSummary};
 
 #[component]
 pub fn AdminPage() -> impl IntoView {
-    view! { <DashboardPage/> }
+    let store = use_store();
+    view! {
+        <DashboardPage/>
+        <Show when=move || store.user.get().is_some_and(|u| u.role == "admin")>
+            <div class="page-shell">
+                <main class="dash-studio">
+                    <AdminWorkspace/>
+                </main>
+            </div>
+        </Show>
+    }
 }
 
-#[allow(dead_code)]
 #[component]
 pub fn AdminWorkspace(#[prop(optional)] _on_change: Option<Callback<()>>) -> impl IntoView {
     let store = use_store();

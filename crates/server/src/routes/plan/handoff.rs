@@ -4,7 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 
-use crate::auth::OptionalAuthUser;
+use crate::auth::{GuestId, OptionalAuthUser};
 use crate::db;
 use crate::error::AppResult;
 use crate::model::Plan;
@@ -16,6 +16,7 @@ use super::{require_plan, require_plan_access};
 pub(super) async fn agent_handoff(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -33,7 +34,7 @@ pub(super) async fn agent_handoff(
     let plan = if token_grants {
         require_plan(&state, &plan_id).await?
     } else {
-        require_plan_access(&state, &plan_id, user.as_ref()).await?
+        require_plan_access(&state, &plan_id, user.as_ref(), guest.as_deref()).await?
     };
     let latest = db::latest_document(&state.pool, &plan.id).await?;
     let features = db::list_features(&state.pool, &plan.id).await?;
@@ -339,7 +340,7 @@ mod tests {
         let pool = db::init_pool(&dir).await.unwrap();
         let mut cfg = crate::config::Config::from_env();
         cfg.self_hosted_override = Some(self_hosted);
-        let state = AppState::new(pool.clone(), cfg);
+        let state = AppState::new(pool.clone(), cfg).await.unwrap();
         let app = axum::Router::new()
             .nest(
                 "/api",
@@ -391,9 +392,10 @@ mod tests {
         let (pool, app) = setup_test_app().await;
         let (user_id, cookie) = register_and_cookie(&app, "handoff-sub@example.com").await;
 
-        let mut plan = db::create_plan(&pool, "SaaS invoicing web app", "en", Some(&user_id), None)
-            .await
-            .unwrap();
+        let mut plan =
+            db::create_plan_for_user(&pool, "SaaS invoicing web app", "en", None, None, Some(&user_id))
+                .await
+                .unwrap();
         plan.tech_stack.frontend = "nextjs".into();
         plan.tech_stack.backend = "rust".into();
         db::update_plan(
@@ -443,9 +445,10 @@ mod tests {
             .await
             .unwrap();
 
-        let mut plan = db::create_plan(&pool, "Rust CLI log analyzer", "en", Some(&user_id), None)
-            .await
-            .unwrap();
+        let mut plan =
+            db::create_plan_for_user(&pool, "Rust CLI log analyzer", "en", None, None, Some(&user_id))
+                .await
+                .unwrap();
         plan.tech_stack.frontend = "cli".into();
         plan.tech_stack.backend = "rust".into();
         db::update_plan(
@@ -636,9 +639,10 @@ mod tests {
     async fn self_hosted_mode_unlocks_full_handoff_without_subscription() {
         let (pool, app) = setup_test_app_with_mode(true).await;
         let (user_id, cookie) = register_and_cookie(&app, "oss-user@example.com").await;
-        let plan = db::create_plan(&pool, "Open source CLI tool", "en", Some(&user_id), None)
-            .await
-            .unwrap();
+        let plan =
+            db::create_plan_for_user(&pool, "Open source CLI tool", "en", None, None, Some(&user_id))
+                .await
+                .unwrap();
 
         let res = app
             .oneshot(

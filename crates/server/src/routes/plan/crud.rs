@@ -1,9 +1,12 @@
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::auth::{AuthUser, OptionalAuthUser};
+use crate::auth::{
+    generate_session_token, hash_session_token, set_guest_cookie, AuthUser, GuestId,
+    OptionalAuthUser,
+};
 use crate::db::{self, PlanPatch};
 use crate::error::{AppError, AppResult};
 use crate::llm::{self, ByomConfig};
@@ -15,8 +18,9 @@ use super::{check_plan_access, full_plan, require_plan, PLAN_NOT_FOUND};
 pub(super) async fn create_plan(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Json(body): Json<Value>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<(HeaderMap, Json<Value>)> {
     let byom: Option<ByomConfig> = body
         .get("byom")
         .filter(|v| !v.is_null())
@@ -29,13 +33,29 @@ pub(super) async fn create_plan(
         db::set_setting(&state.pool, "active_llm", &meta).await?;
     }
 
-    let plan = db::create_plan_for_user(
+    let mut headers = HeaderMap::new();
+    let user_id = user.as_ref().map(|u| u.id.as_str());
+    let guest_id = if user_id.is_some() {
+        None
+    } else {
+        match guest {
+            Some(existing) => Some(existing),
+            None => {
+                let token = generate_session_token();
+                set_guest_cookie(&mut headers, &token, &state.config.billing.origin);
+                Some(hash_session_token(&token))
+            }
+        }
+    };
+
+    let plan = db::create_plan_for_owner(
         &state.pool,
         body.get("idea").and_then(Value::as_str).unwrap_or(""),
         body.get("language").and_then(Value::as_str).unwrap_or("ms"),
         Some(&resolved.provider),
         Some(&resolved.model),
-        user.as_ref().map(|u| u.id.as_str()),
+        user_id,
+        guest_id.as_deref(),
     )
     .await?;
 
@@ -51,14 +71,20 @@ pub(super) async fn create_plan(
         .await?;
     }
 
-    Ok(Json(json!({ "planId": plan.id })))
+    Ok((headers, Json(json!({ "planId": plan.id }))))
 }
 
 pub(super) async fn list_plans(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
 ) -> AppResult<Json<Value>> {
-    let plans = db::list_plans_for_user(&state.pool, user.as_ref().map(|u| u.id.as_str())).await?;
+    let plans = db::list_plans_for_user(
+        &state.pool,
+        user.as_ref().map(|u| u.id.as_str()),
+        guest.as_deref(),
+    )
+    .await?;
     let summaries: Vec<PlanSummary> = plans
         .into_iter()
         .map(|p| PlanSummary {
@@ -82,23 +108,25 @@ pub(super) async fn list_plans(
 pub(super) async fn get_plan(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let Some(payload) = full_plan(&state, &plan_id).await? else {
         return Err(AppError::not_found(PLAN_NOT_FOUND));
     };
-    check_plan_access(&payload.plan, user.as_ref())?;
+    check_plan_access(&payload.plan, user.as_ref(), guest.as_deref())?;
     Ok(Json(serde_json::to_value(payload)?))
 }
 
 pub(super) async fn patch_plan(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let existing = require_plan(&state, &plan_id).await?;
-    check_plan_access(&existing, user.as_ref())?;
+    check_plan_access(&existing, user.as_ref(), guest.as_deref())?;
     let patch: PlanPatch = serde_json::from_value(body)?;
     let Some(plan) = db::update_plan(&state.pool, &plan_id, patch).await? else {
         return Err(AppError::not_found(PLAN_NOT_FOUND));
@@ -109,10 +137,11 @@ pub(super) async fn patch_plan(
 pub(super) async fn agent_token(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let plan = require_plan(&state, &plan_id).await?;
-    check_plan_access(&plan, user.as_ref())?;
+    check_plan_access(&plan, user.as_ref(), guest.as_deref())?;
     let token = db::ensure_access_token(&state.pool, &plan.id, "handoff").await?;
     Ok(Json(json!({ "token": token, "workspaceId": plan.id })))
 }
@@ -120,16 +149,18 @@ pub(super) async fn agent_token(
 pub(super) async fn workspace(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let plan = require_plan(&state, &plan_id).await?;
-    check_plan_access(&plan, user.as_ref())?;
+    check_plan_access(&plan, user.as_ref(), guest.as_deref())?;
     Ok(Json(json!({ "workspaceId": plan.id, "workspaceName": plan.title })))
 }
 
 pub(super) async fn claim_plan(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let plan = require_plan(&state, &plan_id).await?;
@@ -142,7 +173,20 @@ pub(super) async fn claim_plan(
         }
         return Ok(Json(json!({ "ok": true, "plan": plan })));
     }
-    let claimed = db::claim_plan(&state.pool, &plan_id, &user.id)
+    if let Some(owner_guest) = plan.guest_id.as_deref() {
+        if guest.as_deref() != Some(owner_guest) {
+            return Err(AppError::new(
+                StatusCode::FORBIDDEN,
+                "Pelan ini sudah dimiliki oleh pengguna lain. / This plan is already owned by another user.",
+            ));
+        }
+    }
+    let guest_for_claim = if plan.guest_id.is_some() {
+        guest.as_deref()
+    } else {
+        None
+    };
+    let claimed = db::claim_plan(&state.pool, &plan_id, &user.id, guest_for_claim)
         .await?
         .ok_or_else(|| AppError::not_found(PLAN_NOT_FOUND))?;
     Ok(Json(json!({ "ok": true, "plan": claimed })))
@@ -151,10 +195,11 @@ pub(super) async fn claim_plan(
 pub(super) async fn delete_plan(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     if let Some(existing) = db::get_plan(&state.pool, &plan_id).await? {
-        check_plan_access(&existing, user.as_ref())?;
+        check_plan_access(&existing, user.as_ref(), guest.as_deref())?;
     }
     db::remove_plan(&state.pool, &plan_id).await?;
     Ok(Json(json!({ "ok": true })))
@@ -172,7 +217,7 @@ mod tests {
     async fn test_app() -> (Router, AppState, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("krafprd-plan-auth-test-{}", db::new_id()));
         let pool = db::init_pool(&dir).await.unwrap();
-        let state = AppState::new(pool, crate::config::Config::from_env());
+        let state = AppState::new(pool, crate::config::Config::from_env()).await.unwrap();
         let app = Router::new()
             .merge(crate::routes::auth::router())
             .merge(super::super::router())
@@ -357,6 +402,184 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(anon_after.status(), StatusCode::UNAUTHORIZED);
+
+        state.pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn anonymous_plans_are_scoped_to_the_browser_and_claimed_on_login() {
+        let (app, state, dir) = test_app().await;
+
+        // Browser A creates a plan without signing in; the server binds it to a guest cookie.
+        let create_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/plan/create")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "idea": "Aplikasi rahsia pengguna A", "language": "ms" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let guest_cookie = create_resp
+            .headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|v| {
+                v.split(';')
+                    .next()
+                    .map(str::trim)
+                    .filter(|c| c.starts_with("krafprd_guest="))
+                    .map(str::to_string)
+            })
+            .expect("guest cookie must be set on anonymous plan creation");
+        let create_json: Value =
+            serde_json::from_slice(&to_bytes(create_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let plan_id = create_json["planId"].as_str().unwrap().to_string();
+
+        // Browser B (no cookie) sees no plans and cannot read A's plan by id.
+        let list_b = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/plan/list")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let list_b_json: Value =
+            serde_json::from_slice(&to_bytes(list_b.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert!(list_b_json["plans"].as_array().unwrap().is_empty());
+
+        let get_b = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/plan/{plan_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_b.status(), StatusCode::UNAUTHORIZED);
+
+        // A signed-in account cannot list or read another browser's anonymous plan.
+        let cookie_b = register_cookie(&app, "signed-in@example.com").await;
+        let list_signed_in = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/plan/list")
+                    .header(COOKIE, &cookie_b)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let list_signed_in_json: Value =
+            serde_json::from_slice(&to_bytes(list_signed_in.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert!(list_signed_in_json["plans"].as_array().unwrap().is_empty());
+
+        let get_signed_in = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/plan/{plan_id}"))
+                    .header(COOKIE, &cookie_b)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_signed_in.status(), StatusCode::FORBIDDEN);
+
+        // Browser A still sees and reads its own plan with the guest cookie.
+        let list_a = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/plan/list")
+                    .header(COOKIE, &guest_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let list_a_json: Value =
+            serde_json::from_slice(&to_bytes(list_a.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(list_a_json["plans"].as_array().unwrap().len(), 1);
+
+        let get_a = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/plan/{plan_id}"))
+                    .header(COOKIE, &guest_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_a.status(), StatusCode::OK);
+
+        // Registering from browser A claims anonymous plans into the new account.
+        let register_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/auth/register")
+                    .header("content-type", "application/json")
+                    .header(COOKIE, &guest_cookie)
+                    .body(Body::from(
+                        json!({ "email": "browser-a@example.com", "password": "password123" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(register_resp.status(), StatusCode::CREATED);
+        let session_cookie = register_resp
+            .headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|v| {
+                v.split(';')
+                    .next()
+                    .map(str::trim)
+                    .filter(|c| c.starts_with("krafprd_session="))
+                    .map(str::to_string)
+            })
+            .expect("session cookie must be set on register");
+
+        let list_owner = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/plan/list")
+                    .header(COOKIE, &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let list_owner_json: Value =
+            serde_json::from_slice(&to_bytes(list_owner.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(list_owner_json["plans"].as_array().unwrap().len(), 1);
+        assert_eq!(list_owner_json["plans"][0]["id"], plan_id);
 
         state.pool.close().await;
         let _ = std::fs::remove_dir_all(dir);

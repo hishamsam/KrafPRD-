@@ -7,7 +7,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use crate::auth::{AuthUser, OptionalAuthUser};
+use crate::auth::{AuthUser, GuestId, OptionalAuthUser};
 use crate::billing::{self, FEATURES};
 use crate::db;
 use crate::error::{AppError, AppResult};
@@ -102,11 +102,13 @@ async fn manual_request(
 async fn dashboard(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
 ) -> AppResult<Json<Value>> {
     let free_prd_limit = db::get_free_prd_limit(&state.pool).await?;
     let plans = db::list_workspace_plan_summaries(
         &state.pool,
         user.as_ref().map(|u| u.id.as_str()),
+        guest.as_deref(),
     )
     .await?;
 
@@ -145,11 +147,19 @@ async fn dashboard(
 async fn create_session(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
+    crate::routes::plan::require_plan_access(
+        &state,
+        &plan_id,
+        user.as_ref(),
+        guest.as_deref(),
+    )
+    .await?;
     // Prefer recurring RM 12/month subscription when configured and user is signed in.
-    if let Some(ref u) = user {
+    if let Some(u) = &user {
         if state.config.billing.subscription_enabled() {
             let url = billing::create_subscription_checkout_session(&state.http, &state.config, u)
                 .await?;
@@ -164,9 +174,6 @@ async fn create_session(
     if !FEATURES.contains(&feature) {
         return Err(AppError::bad_request("Unknown feature"));
     }
-    if db::get_plan(&state.pool, &plan_id).await?.is_none() {
-        return Err(AppError::not_found("Plan not found / Pelan tidak ditemui"));
-    }
 
     let url = billing::create_checkout_session(&state.http, &state.config, &plan_id, feature).await?;
     Ok(Json(json!({ "url": url })))
@@ -176,9 +183,11 @@ async fn create_session(
 async fn entitlements(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    GuestId(guest): GuestId,
     Path(plan_id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    crate::routes::plan::require_plan_access(&state, &plan_id, user.as_ref()).await?;
+    crate::routes::plan::require_plan_access(&state, &plan_id, user.as_ref(), guest.as_deref())
+        .await?;
     let mut flags = serde_json::Map::new();
     for feature in FEATURES {
         flags.insert(feature.to_string(), json!(true));
@@ -422,7 +431,7 @@ mod tests {
         config.billing.price_subscription = "price_rm12_monthly".into();
         config.billing.origin = "http://localhost:8787".into();
         config.billing.api_base = stripe_api_base;
-        let state = AppState::new(pool, config);
+        let state = AppState::new(pool, config).await.unwrap();
         let app = Router::new()
             .nest(
                 "/api",
