@@ -2933,6 +2933,24 @@ textarea.inline-input {
 .auth-account-box { display: grid; gap: var(--space-xs); }
 .auth-account-email { margin: 0; word-break: break-all; }
 
+.account-menu { position: relative; }
+.account-menu > summary { list-style: none; cursor: pointer; }
+.account-menu > summary::-webkit-details-marker { display: none; }
+.account-menu[open] > summary { background: var(--color-paper-2); }
+.account-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 190px;
+  padding: var(--space-2xs);
+  background: var(--color-paper);
+  border: var(--rule-hair) solid var(--color-rule);
+  box-shadow: var(--shadow-lg, 0 12px 30px rgba(0, 0, 0, 0.14));
+}
+.account-dropdown .btn { width: 100%; justify-content: flex-start; }
+.account-logout-btn { color: var(--color-accent); }
+
 .auth-account-btn { gap: 6px; max-width: 260px; }
 .auth-account-btn .auth-account-email {
   max-width: 160px;

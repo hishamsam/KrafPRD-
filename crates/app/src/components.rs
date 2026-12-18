@@ -131,13 +131,6 @@ pub fn TopBar(
                         </a>
                     })}
 
-                    {move || store.user.get().is_some_and(|u| u.role == "admin").then(|| view! {
-                        <a class="btn ghost sm dashboard-link admin-link" href="/admin">
-                            <Icon name="settings" size=15/>
-                            <span>{move || strings(lang.get()).admin_title}</span>
-                        </a>
-                    })}
-
                     {move || match store.user.get() {
                         Some(u) => {
                             let email = u.email.clone();
@@ -148,35 +141,35 @@ pub fn TopBar(
                                 "auth-role-badge"
                             };
                             view! {
-                                <button
-                                    type="button"
-                                    class="btn ghost sm auth-account-btn"
-                                    title=email.clone()
-                                    on:click=move |_| store.auth_open.set(true)
-                                >
-                                    <Icon name="user" size=15/>
-                                    <span class="auth-account-email">{email.clone()}</span>
-                                    <span class=role_cls>
-                                        {move || if role == "admin" {
-                                            strings(lang.get()).role_admin
-                                        } else {
-                                            strings(lang.get()).role_user
-                                        }}
-                                    </span>
-                                </button>
-                                <button
-                                    type="button"
-                                    class="btn ghost sm auth-logout-btn"
-                                    on:click=move |_| {
-                                        leptos::task::spawn_local(async move {
-                                            let _ = crate::api::auth_logout().await;
-                                            store.user.set(None);
-                                            store.notify(strings(store.lang.get_untracked()).auth_signed_out);
-                                        });
-                                    }
-                                >
-                                    <span>{move || strings(lang.get()).auth_sign_out}</span>
-                                </button>
+                                <details class="account-menu">
+                                    <summary class="btn ghost sm auth-account-btn" title=email.clone()>
+                                        <Icon name="user" size=15/>
+                                        <span class="auth-account-email">{email.clone()}</span>
+                                        <span class=role_cls>
+                                            {move || if role == "admin" {
+                                                strings(lang.get()).role_admin
+                                            } else {
+                                                strings(lang.get()).role_user
+                                            }}
+                                        </span>
+                                    </summary>
+                                    <div class="account-dropdown">
+                                        <button
+                                            type="button"
+                                            class="btn ghost sm account-logout-btn"
+                                            on:click=move |_| {
+                                                leptos::task::spawn_local(async move {
+                                                    let _ = crate::api::auth_logout().await;
+                                                    store.user.set(None);
+                                                    store.notify(strings(store.lang.get_untracked()).auth_signed_out);
+                                                });
+                                            }
+                                        >
+                                            <Icon name="arrow-right" size=14/>
+                                            <span>{move || strings(lang.get()).auth_sign_out}</span>
+                                        </button>
+                                    </div>
+                                </details>
                             }.into_any()
                         }
                         None => view! {
