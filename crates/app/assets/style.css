@@ -2933,6 +2933,32 @@ textarea.inline-input {
 .auth-account-box { display: grid; gap: var(--space-xs); }
 .auth-account-email { margin: 0; word-break: break-all; }
 
+.auth-account-btn { gap: 6px; max-width: 260px; }
+.auth-account-btn .auth-account-email {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
+}
+.auth-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: 999px;
+  background: var(--color-paper-2);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.auth-role-badge.admin {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
 /* ------------------------ dashboard workspace studio ----------------------- */
 
 .dash-page-shell {

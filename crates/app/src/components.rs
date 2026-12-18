@@ -136,6 +136,59 @@ pub fn TopBar(
                         </a>
                     })}
 
+                    {move || match store.user.get() {
+                        Some(u) => {
+                            let email = u.email.clone();
+                            let role = u.role.clone();
+                            let role_cls = if role == "admin" {
+                                "auth-role-badge admin"
+                            } else {
+                                "auth-role-badge"
+                            };
+                            view! {
+                                <button
+                                    type="button"
+                                    class="btn ghost sm auth-account-btn"
+                                    title=email.clone()
+                                    on:click=move |_| store.auth_open.set(true)
+                                >
+                                    <Icon name="user" size=15/>
+                                    <span class="auth-account-email">{email.clone()}</span>
+                                    <span class=role_cls>
+                                        {move || if role == "admin" {
+                                            strings(lang.get()).role_admin
+                                        } else {
+                                            strings(lang.get()).role_user
+                                        }}
+                                    </span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn ghost sm auth-logout-btn"
+                                    on:click=move |_| {
+                                        leptos::task::spawn_local(async move {
+                                            let _ = crate::api::auth_logout().await;
+                                            store.user.set(None);
+                                            store.notify(strings(store.lang.get_untracked()).auth_signed_out);
+                                        });
+                                    }
+                                >
+                                    <span>{move || strings(lang.get()).auth_sign_out}</span>
+                                </button>
+                            }.into_any()
+                        }
+                        None => view! {
+                            <button
+                                type="button"
+                                class="btn primary sm auth-login-btn"
+                                on:click=move |_| store.auth_open.set(true)
+                            >
+                                <Icon name="user" size=15/>
+                                <span>{move || strings(lang.get()).auth_sign_in}</span>
+                            </button>
+                        }.into_any(),
+                    }}
+
                     <span class="topbar-divider" aria-hidden="true"></span>
 
                     <div class="topbar-util-group">
