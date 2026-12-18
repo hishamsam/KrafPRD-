@@ -124,10 +124,12 @@ pub fn TopBar(
                         <span>{move || strings(lang.get()).nav_docs}</span>
                     </a>
 
-                    <a class="btn ghost sm dashboard-link" href="/dashboard">
-                        <Icon name="board" size=15/>
-                        <span>{move || strings(lang.get()).nav_dashboard}</span>
-                    </a>
+                    {move || store.user.get().is_some().then(|| view! {
+                        <a class="btn ghost sm dashboard-link" href="/dashboard">
+                            <Icon name="board" size=15/>
+                            <span>{move || strings(lang.get()).nav_dashboard}</span>
+                        </a>
+                    })}
 
                     {move || store.user.get().is_some_and(|u| u.role == "admin").then(|| view! {
                         <a class="btn ghost sm dashboard-link admin-link" href="/admin">
@@ -623,6 +625,9 @@ pub fn AuthModal() -> impl IntoView {
                     password.set(String::new());
                     store.auth_open.set(false);
                     store.notify(strings(store.lang.get_untracked()).auth_welcome);
+                    if let Some(win) = web_sys::window() {
+                        let _ = win.location().set_href("/dashboard");
+                    }
                 }
                 Err(err) => {
                     error_msg.set(Some(err));

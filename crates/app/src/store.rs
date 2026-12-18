@@ -22,6 +22,7 @@ pub struct AppStore {
     pub auth_open: RwSignal<bool>,
     pub reset_token: RwSignal<Option<String>>,
     pub user: RwSignal<Option<AuthUser>>,
+    pub session_loaded: RwSignal<bool>,
     pub google_oauth_enabled: RwSignal<bool>,
     #[allow(dead_code)]
     pub self_hosted: RwSignal<bool>,
@@ -66,6 +67,7 @@ impl AppStore {
             auth_open: RwSignal::new(false),
             reset_token: RwSignal::new(None),
             user: RwSignal::new(None),
+            session_loaded: RwSignal::new(false),
             google_oauth_enabled: RwSignal::new(true),
             self_hosted: RwSignal::new(true),
             toast: RwSignal::new(None),
@@ -236,6 +238,7 @@ impl AppStore {
 
     pub fn load_session(&self) {
         let user = self.user;
+        let session_loaded = self.session_loaded;
         let google_oauth_enabled = self.google_oauth_enabled;
         let self_hosted = self.self_hosted;
         let store = *self;
@@ -245,6 +248,7 @@ impl AppStore {
                 self_hosted.set(resp.self_hosted);
                 user.set(resp.user);
             }
+            session_loaded.set(true);
             if let Some(win) = web_sys::window() {
                 if let Ok(search) = win.location().search() {
                     if search.contains("auth_error=") {

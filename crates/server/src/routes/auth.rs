@@ -578,7 +578,7 @@ async fn google_callback(
     if let Ok(value) = serialized.parse() {
         headers.append(SET_COOKIE, value);
     }
-    Ok((headers, Redirect::temporary("/")).into_response())
+    Ok((headers, Redirect::temporary("/dashboard")).into_response())
 }
 
 async fn logout(
@@ -1094,7 +1094,7 @@ mod tests {
             "/?auth_error=invalid_state"
         );
 
-        // 3. Valid callback creates user, sets session cookie, and redirects to "/".
+        // 3. Valid callback creates user, sets session cookie, and redirects to "/dashboard".
         let ok_cb = app
             .clone()
             .oneshot(
@@ -1108,7 +1108,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok_cb.status(), StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(ok_cb.headers().get(LOCATION).unwrap().to_str().unwrap(), "/");
+        assert_eq!(ok_cb.headers().get(LOCATION).unwrap().to_str().unwrap(), "/dashboard");
 
         let session_cookie = ok_cb
             .headers()

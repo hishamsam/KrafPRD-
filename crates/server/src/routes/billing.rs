@@ -101,16 +101,10 @@ async fn manual_request(
 
 async fn dashboard(
     State(state): State<AppState>,
-    OptionalAuthUser(user): OptionalAuthUser,
-    GuestId(guest): GuestId,
+    AuthUser(user): AuthUser,
 ) -> AppResult<Json<Value>> {
     let free_prd_limit = db::get_free_prd_limit(&state.pool).await?;
-    let plans = db::list_workspace_plan_summaries(
-        &state.pool,
-        user.as_ref().map(|u| u.id.as_str()),
-        guest.as_deref(),
-    )
-    .await?;
+    let plans = db::list_workspace_plan_summaries(&state.pool, Some(user.id.as_str()), None).await?;
 
     let total_plans = plans.len() as i64;
     let prd_ready_plans = plans.iter().filter(|p| p.document_count > 0).count() as i64;
@@ -120,12 +114,12 @@ async fn dashboard(
     let done_tasks: i64 = plans.iter().map(|p| p.done_task_count).sum();
 
     Ok(Json(json!({
-        "user": user.as_ref().map(|u| PublicUser::from(u.clone())),
+        "user": PublicUser::from(user.clone()),
         "effectiveTier": "open_source",
         "license": "MIT",
         "isPremium": true,
         "freePrdLimit": free_prd_limit,
-        "prdGenerationsUsed": user.as_ref().map_or(total_prds, |u| u.prd_generations_used),
+        "prdGenerationsUsed": user.prd_generations_used,
         "remainingFreePrds": serde_json::Value::Null,
         "paymentsEnabled": false,
         "selfHosted": true,
@@ -470,19 +464,13 @@ mod tests {
 
         let (app, state, dir) = setup_test_app(format!("http://{addr}")).await;
 
-        // Open-source unauthenticated dashboard -> 200 OK.
+        // Dashboard requires login.
         let unauth_dash = app
             .clone()
             .oneshot(Request::builder().uri("/api/dashboard").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        assert_eq!(unauth_dash.status(), StatusCode::OK);
-        let unauth_json: Value =
-            serde_json::from_slice(&to_bytes(unauth_dash.into_body(), 1024 * 64).await.unwrap())
-                .unwrap();
-        assert_eq!(unauth_json["effectiveTier"], "open_source");
-        assert_eq!(unauth_json["selfHosted"], true);
-        assert!(unauth_json["user"].is_null());
+        assert_eq!(unauth_dash.status(), StatusCode::UNAUTHORIZED);
 
         // Register user.
         let reg_res = app

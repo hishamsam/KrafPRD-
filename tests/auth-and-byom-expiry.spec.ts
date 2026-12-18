@@ -1,16 +1,21 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("Open-Source No-Auth Workspace & 24h BYOM Key Expiry", () => {
-  test("workspace and dashboard are directly accessible without login or user accounts", async ({
+test.describe("Authenticated Workspace Gate & 24h BYOM Key Expiry", () => {
+  test("dashboard requires login while anonymous plan creation still works and is claimed on register", async ({
     page,
   }) => {
     await page.goto("/");
 
-    // No Sign In pill or auth gate should exist in open-source mode.
-    await expect(page.locator(".auth-pill")).toHaveCount(0);
-    await expect(page.locator(".dashboard-link")).toBeVisible();
+    // Logged-out topbar shows Login and hides the Dashboard link.
+    await expect(page.locator(".auth-login-btn")).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('a.dashboard-link[href="/dashboard"]')).toHaveCount(0);
 
-    // Creating a plan requires zero login and remains directly readable.
+    // Directly visiting /dashboard redirects to / and opens the login dialog.
+    await page.goto("/dashboard");
+    await expect(page).not.toHaveURL(/\/dashboard$/);
+    await expect(page.locator(".modal .auth-tabs")).toBeVisible({ timeout: 15_000 });
+
+    // Creating a plan still works without login and remains readable.
     const createResp = await page.request.post("/api/plan/create", {
       data: { idea: "Sistem pengurusan tempahan kafe tanpa akaun", language: "ms" },
     });
@@ -20,8 +25,13 @@ test.describe("Open-Source No-Auth Workspace & 24h BYOM Key Expiry", () => {
     const getPlan = await page.request.get(`/api/plan/${planId}`);
     expect(getPlan.ok()).toBeTruthy();
 
-    // Clicking Dashboard opens the redesigned specification command center immediately.
-    await page.locator(".dashboard-link").click();
+    // Registering claims the anonymous plan and unlocks the dashboard.
+    const reg = await page.request.post("/api/auth/register", {
+      data: { email: `gate-${Date.now()}@example.com`, password: "password123" },
+    });
+    expect(reg.status()).toBe(201);
+
+    await page.goto("/dashboard");
     await expect(page).toHaveURL(/\/dashboard$/);
     await expect(page.locator(".dashboard-page")).toBeVisible({ timeout: 15_000 });
     await expect(page.locator(".dash-kpi-strip")).toBeVisible();

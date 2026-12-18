@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use leptos_router::hooks::use_navigate;
 use wasm_bindgen::JsCast;
 
 use crate::components::{status_label, ErrorAlert, Spinner, TopBar};
@@ -95,10 +96,22 @@ pub fn DashboardPage() -> impl IntoView {
     let lang_filter = RwSignal::new(LangFilter::All);
     let confirm_delete_id: RwSignal<Option<String>> = RwSignal::new(None);
     let deleting_id: RwSignal<Option<String>> = RwSignal::new(None);
+    let navigate = use_navigate();
+
+    Effect::new(move |_| {
+        if store.session_loaded.get() && store.user.get().is_none() {
+            store.auth_open.set(true);
+            navigate("/", Default::default());
+        }
+    });
 
     Effect::new(move |_| {
         let _tick = refresh_tick.get();
         let _user = store.user.get();
+        if store.user.get().is_none() {
+            loading.set(false);
+            return;
+        }
         loading.set(true);
         error.set(None);
         leptos::task::spawn_local(async move {
@@ -141,6 +154,17 @@ pub fn DashboardPage() -> impl IntoView {
     };
 
     view! {
+        <Show
+            when=move || store.user.get().is_some()
+            fallback=move || view! {
+                <div class="page-shell dash-page-shell">
+                    <TopBar/>
+                    <div class="center-pad tall">
+                        <Spinner label=strings(lang.get()).common_loading.to_string()/>
+                    </div>
+                </div>
+            }
+        >
         <div class="page-shell dash-page-shell">
             <TopBar/>
             <main class="dash-studio dashboard-page">
@@ -150,7 +174,7 @@ pub fn DashboardPage() -> impl IntoView {
                             <span class="dash-eyebrow">{move || strings(lang.get()).dash_oss_badge}</span>
                             <span class="dash-local-pill">
                                 <Icon name="database" size=13/>
-                                <span>{move || lang.get().pick("SQLite Setempat · Tanpa Akaun", "Local SQLite · No Auth Needed")}</span>
+                                <span>{move || lang.get().pick("Sesi Pengguna Disahkan", "Authenticated User Session")}</span>
                             </span>
                         </div>
                         <h1>{move || strings(lang.get()).dash_title}</h1>
@@ -649,5 +673,6 @@ pub fn DashboardPage() -> impl IntoView {
                 </main>
             </Show>
         </div>
+        </Show>
     }
 }

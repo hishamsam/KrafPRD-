@@ -56,7 +56,7 @@ async function createSeededPlan(page: Page, title: string): Promise<string> {
 }
 
 test.describe("Open Source Workspace, Unlimited PRDs, Redesigned Dashboard & Agent Handoff", () => {
-  test("unlimited PRDs, PDF export, redesigned Dashboard search/delete, and Agent Handoff work without auth", async ({
+  test("unlimited PRDs, PDF export, redesigned Dashboard search/delete, and Agent Handoff work for signed-in users", async ({
     page,
   }) => {
     await page.goto("/");
@@ -84,7 +84,13 @@ test.describe("Open Source Workspace, Unlimited PRDs, Redesigned Dashboard & Age
     const pdfBtn = page.getByRole("button", { name: /PDF/i });
     await expect(pdfBtn).toBeVisible();
 
-    // Redesigned Dashboard loads directly without auth, showing telemetry, cards, search, and delete.
+    // Registering claims the anonymous plans and unlocks the Dashboard.
+    const gateReg = await page.request.post("/api/auth/register", {
+      data: { email: `dash-${Date.now()}@example.com`, password: "password123" },
+    });
+    expect(gateReg.status()).toBe(201);
+
+    // Redesigned Dashboard shows telemetry, cards, search, and delete after login.
     await page.goto("/dashboard");
     await expect(page.locator(".dashboard-page")).toBeVisible({ timeout: 20_000 });
     await expect(page.locator(".dash-kpi-strip .dash-kpi-cell")).toHaveCount(4);
@@ -125,9 +131,18 @@ test.describe("Open Source Workspace, Unlimited PRDs, Redesigned Dashboard & Age
     await expect(previewBox).toContainText("Agent Execution Handoff");
   });
 
-  test("dashboard filter pills, quick starters, and /admin open directly without auth gate", async ({
+  test("dashboard, filter pills, quick starters, and /admin require login", async ({
     page,
   }) => {
+    await page.goto("/admin");
+    await expect(page.locator(".modal .auth-tabs")).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator(".dashboard-page")).toHaveCount(0);
+
+    const reg = await page.request.post("/api/auth/register", {
+      data: { email: `admin-${Date.now()}@example.com`, password: "password123" },
+    });
+    expect(reg.status()).toBe(201);
+
     await page.goto("/admin");
     await expect(page.locator(".dashboard-page")).toBeVisible({ timeout: 20_000 });
     await expect(page.locator(".dash-oss-panel")).toBeVisible();
