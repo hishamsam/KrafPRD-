@@ -234,7 +234,6 @@ impl AppStore {
         }
     }
 
-    #[allow(dead_code)]
     pub fn load_session(&self) {
         let user = self.user;
         let google_oauth_enabled = self.google_oauth_enabled;
@@ -300,6 +299,7 @@ impl Default for AppStore {
 pub fn provide_store() -> AppStore {
     let store = AppStore::new();
     provide_context(store);
+    store.load_session();
     store
 }
 

@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::{status_label, ErrorAlert, Spinner, TopBar};
+use crate::pages::admin::AdminWorkspace;
 use crate::i18n::{strings, RAIL_STEPS, STARTERS};
 use crate::icons::Icon;
 use crate::store::use_store;
@@ -97,6 +98,7 @@ pub fn DashboardPage() -> impl IntoView {
 
     Effect::new(move |_| {
         let _tick = refresh_tick.get();
+        let _user = store.user.get();
         loading.set(true);
         error.set(None);
         leptos::task::spawn_local(async move {
@@ -641,6 +643,11 @@ pub fn DashboardPage() -> impl IntoView {
                     view! { <></> }.into_any()
                 }}
             </main>
+            <Show when=move || store.user.get().is_some_and(|u| u.role == "admin")>
+                <main class="dash-studio admin-dashboard-section">
+                    <AdminWorkspace/>
+                </main>
+            </Show>
         </div>
     }
 }
